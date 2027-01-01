@@ -19,6 +19,7 @@ MIN_SIDE_MM = 300.0
 MIN_PART_M2 = 1.0
 MIN_SPACE_M2 = 0.3
 LEAST_PIECE_M2 = 0.1
+MOSTLY = 0.7
 RIM_MM = 150.0
 SPILT_SHARE = 0.02
 ISLAND_M2 = 4.5                         # a bed, a bath or a bench with two lines round it, and floor all round that
@@ -142,7 +143,7 @@ def rooms_between_their_walls(regions: Sequence[Mapping[str, Any]], names: Seque
     # a bed or a bath read as a cupboard, and the hollow of a thick wall
     boxes = {n for n in shapes if str(regions[n].get("region_id")).startswith("cupboard-region") and not any(shapes[n].covers(at) for _said, at in printed)}
     gone = {n for n in boxes if all(shapes[n].intersection(g).area < 0.3 * shapes[n].area for g in spaces)
-            or any(shapes[n].intersection(g).area > 0.9 * shapes[n].area and any(g.covers(at) for _said, at in printed) and g.area > 1.5 * shapes[n].area for g in spaces)}
+            or any(shapes[n].intersection(g).area > MOSTLY * shapes[n].area and any(g.covers(at) for _said, at in printed) and g.area > 1.5 * shapes[n].area for g in spaces)}
     for n, s in shapes.items():
         if n in run_on or n in gone or regions[n].get("role") != "named_region" or len(held[n]) != 1:
             continue
@@ -151,9 +152,13 @@ def rooms_between_their_walls(regions: Sequence[Mapping[str, Any]], names: Seque
         if s.area * 0.7 < kept.area < (1 - SPILT_SHARE) * s.area:           # it runs on into the wall
             shapes[n], regions[n] = kept, _with_shape(regions[n], kept, m2)
     beds = [shapes[n] for n in gone]
+    for k, place in enumerate(spaces):
+        inside = [b for b in beds if b.intersection(place).area > MOSTLY * b.area]
+        if inside:
+            places[k] = max(_polygons(shapely.union_all([place, *inside]).buffer(1.5, join_style=2).buffer(-1.5, join_style=2)), key=lambda g: g.area)
     for n in list(shapes):
         if n not in run_on and n not in gone and regions[n].get("role") == "named_region" and len(held[n]) == 1:
-            inside = [b for b in beds if b.intersection(places[held[n][0]]).area > 0.9 * b.area and b.buffer(3 * LINE_MM / mm_per_pt).intersects(shapes[n])]
+            inside = [b for b in beds if b.intersection(places[held[n][0]]).area > MOSTLY * b.area and b.buffer(3 * LINE_MM / mm_per_pt).intersects(shapes[n])]
             if inside:
                 whole_room = shapely.union_all([shapes[n], *inside]).buffer(1.5, join_style=2).buffer(-1.5, join_style=2)
                 shapes[n] = max(_polygons(whole_room), key=lambda g: g.area)
@@ -167,6 +172,8 @@ def rooms_between_their_walls(regions: Sequence[Mapping[str, Any]], names: Seque
         place = places[k]
         others = [n for n, s in shapes.items() if n not in run_on and s.intersection(place).area > 0.5 * s.area]
         owner = max(run_on, key=lambda n: shapes[n].intersection(place).area)
+        others = [n for n in others if n not in gone]
+        others = [n for n in others if n not in boxes] or others            # a room with a name before a cupboard without
         if not others:
             mine[owner].append(place)
             continue
