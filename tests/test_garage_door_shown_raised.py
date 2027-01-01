@@ -44,3 +44,7 @@ def test_a_room_edge_running_out_through_the_doorway_still_gives_the_door():
     room = [(0, 0), (160, 0), (160, 170), (140, 170), (140, 177), (20, 177), (20, 170), (0, 170)]
     (door,) = garage_doors_shown_raised(ink, [{"display_name": "GARAGE", "polygon_pdf_pts": room}], [], WALL, mm_per_pt=MM)
     assert door["bounds_pdf_pts"] == [20, 170, 140, 177]
+    past = [BOX[0], ((20, 110), (20, 177)), ((140, 110), (140, 177))]
+    ink = [{"color": (0, 0, 0), "type": "s", "items": [("l", fitz.Point(a), fitz.Point(b)) for a, b in past]}]
+    (door,) = garage_doors_shown_raised(ink, [{"display_name": "GARAGE", "polygon_pdf_pts": room}], [], WALL, mm_per_pt=MM)
+    assert door["bounds_pdf_pts"][3] == 177 and door["wall_thickness_mm"] == 200

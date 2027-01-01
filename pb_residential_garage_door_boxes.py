@@ -102,6 +102,9 @@ def garage_doors_shown_raised(drawings: Sequence[Mapping[str, Any]], regions: Se
                         if beyond:
                             inside = start
                             break
+                    if outer is not None and not beyond:                          # the box itself drawn out to the wall's outer face
+                        beyond = [v for v in across(outer.boundary.intersection(ray)) if abs(v - near) <= CORNER_MM * mm]
+                        inside = beyond[0] - way * USUAL_WALL_MM * mm if beyond else inside
                     if outer is not None and not beyond:
                         continue                                # an inside wall: a car does not go through it
                     outside = way * min(way * v for v in beyond) if beyond else inside + way * USUAL_WALL_MM * mm
