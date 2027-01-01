@@ -617,8 +617,10 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
         tiled = _num((m.get("outdoor_floor_totals_by_finish_m2") or {}).get("tiles")) or 0.0
         sizes = [(str(r.get("display_name")), _num(r.get("finished_installation_area_m2"))) for r in outside_floors]
         unsized = [n for n, a in sizes if a is None]
-        add("outdoor_floor_read", "Floors", "Outdoor floor: decks, porches and balconies", sum(a or 0.0 for _n, a in sizes), "m²", (), status=REVIEW if unsized else MEASURED,
-            note=(f"No area could be measured in: {', '.join(unsized[:6])}. " if unsized else "") + ", ".join(f"{n} {a:,.1f}" for n, a in sizes[:6] if a)
+        mixed_ids = {str(r.get("region_id")) for r in regions if r.get("more_than_the_deck")}
+        mixed = [f"{r.get('display_name')} {_num(r.get('finished_installation_area_m2')) or 0.0:,.1f} m²" for r in outside_floors if str(r.get("region_id")) in mixed_ids]
+        add("outdoor_floor_read", "Floors", "Outdoor floor: decks, porches and balconies", sum(a or 0.0 for _n, a in sizes), "m²", (), status=REVIEW if unsized or mixed else MEASURED,
+            note=(f"{', '.join(mixed[:4])} takes in an open lobby or the space beside the deck, and the plan does not draw where one stops: check it. " if mixed else "") + (f"No area could be measured in: {', '.join(unsized[:6])}. " if unsized else "") + ", ".join(f"{n} {a:,.1f}" for n, a in sizes[:6] if a)
                  + ". Not in the floor total" + ("" if tiled else ". Not in the price: choose the decking, paving or tiles"))
         add("outdoor_floor_read.tiles", "Floors", "Tiled outdoor floor", tiled, "m²", ("Tiling",), kind="part", of="outdoor_floor_read")
 

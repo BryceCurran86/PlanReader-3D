@@ -2485,6 +2485,8 @@ def trace_outlined_vector_floor_plan(
         regions = outdoors_kept_outside(regions, exterior_wall_envelope, mm_per_pt=mm_per_pt)
         regions = without_wall_slits(floor_without_the_stairs(regions, stair_wells, mm_per_pt), mm_per_pt=mm_per_pt)
         regions = without_boxes_of_notes(regions, names_printed, native_words)
+        from pb_residential_planted_ground import decks_read_with_a_lobby, decks_without_their_gardens
+        regions = decks_read_with_a_lobby(decks_without_their_gardens(regions, drw, mm_per_pt=mm_per_pt), native_words or ocr_words or ())
         regions = corrected_rooms(regions, page_index, mm_per_pt)
         if drawn_openings.get("abstained_arcs"):
             from pb_residential_swings_not_doors import shower_screens
