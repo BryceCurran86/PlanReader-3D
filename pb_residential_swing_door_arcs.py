@@ -59,6 +59,7 @@ class SwingArc:
     sweep_deg: float
     path_index: int
     member_paths: tuple[int, ...] = ()
+    part_open: bool = False      # drawn standing part open; ``end`` is where it would stand fully open, and nothing is drawn there
 
     @property
     def paths(self) -> tuple[int, ...]:
@@ -410,7 +411,7 @@ def _doors_drawn_part_open(curves: Sequence[tuple], drawings: Sequence[Mapping[s
         level = abs(shut[0] - cx) >= abs(shut[1] - cy)
         side = math.copysign(r, leaf_end[1] - cy if level else leaf_end[0] - cx)
         square = (cx, cy + side) if level else (cx + side, cy)
-        out.append(SwingArc((cx, cy), r, shut, square, 90.0, idx, tuple(dict.fromkeys((idx, *(segs[n][0] for n in leaf))))))
+        out.append(SwingArc((cx, cy), r, shut, square, 90.0, idx, tuple(dict.fromkeys((idx, *(segs[n][0] for n in leaf)))), part_open=True))
     return out
 
 

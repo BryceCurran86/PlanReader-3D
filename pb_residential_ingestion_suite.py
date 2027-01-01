@@ -1060,6 +1060,8 @@ def _swing_doorway_chords(drawings: Any, mm_per_pt: float) -> list[tuple[float, 
 
     chords: list[tuple[float, float, float, float]] = []
     for arc in find_swing_arcs(drawings, mm_per_pt):
+        if arc.part_open:
+            continue           # its doorway is shut with the other gaps; shut first, it hides the end of wall the opening beside it is closed from
         cx, cy = arc.centre
         for ex, ey in (arc.start, arc.end):
             ang = math.degrees(math.atan2(ey - cy, ex - cx)) % 90.0

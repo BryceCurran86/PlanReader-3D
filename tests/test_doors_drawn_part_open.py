@@ -42,3 +42,11 @@ def test_it_hangs_in_its_doorway():
 def test_a_rounded_corner_or_a_marked_angle_is_no_door():
     assert find_swing_arcs(part_open(leaf=False), MM) == []
     assert find_swing_arcs(part_open(leaf_length=1.6), MM) == []
+
+
+def test_it_draws_no_line_for_the_room_tracer():
+    """A line along where it would stand fully open, or a doorway shut early, hid the end of wall the opening beside it is closed from."""
+    from pb_residential_ingestion_suite import _swing_doorway_chords
+
+    (arc,) = find_swing_arcs(part_open(), MM)
+    assert arc.part_open and _swing_doorway_chords(part_open(), MM) == []
