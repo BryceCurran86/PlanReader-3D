@@ -100,6 +100,22 @@ def solid_strips(drawings) -> dict[int, list[tuple[float, float, float, float]]]
     return {k: sorted(v) for k, v in out.items()}
 
 
+POST_BEYOND_MM = 250.0
+
+
+def _solid_at(drawings, k: int, at: float, way: int, lo: float, hi: float, pt: float) -> bool:
+    """Something painted solid, a post or another wall, stands just past the end of the glass."""
+    a, b = sorted((at - way * 0.5, at + way * POST_BEYOND_MM * pt))
+    for d in drawings or ():
+        fill, r = d.get("fill"), d.get("rect")
+        if fill is None or r is None or max(fill[:3]) > 0.2:
+            continue
+        g, h, m, n = (r[0], r[2], r[1], r[3]) if k == 0 else (r[1], r[3], r[0], r[2])
+        if min(h, b) - max(g, a) > 0.2 and min(n, hi + 0.5) - max(m, lo - 0.5) >= 0.4 * (hi - lo):
+            return True
+    return False
+
+
 def glass_in_solid_walls(segs, drawings, *, mm_per_pt: float) -> list[dict[str, Any]]:
     """Windows and glass doors where a wall painted solid stops and starts again in line, with the glass drawn between two jambs."""
     pt, out = 1.0 / mm_per_pt, []
@@ -134,6 +150,8 @@ def glass_in_solid_walls(segs, drawings, *, mm_per_pt: float) -> list[dict[str, 
                 p, q = left[0 if left is jambs[0] else -1], right[-1 if right is jambs[-1] else 0]
                 if q - p < LEAST_GLASS_MM * pt:
                     continue
+                if to_corner and not _solid_at(drawings, k, q if to_corner > 0 else p, to_corner, lo, hi, pt):
+                    continue                                    # a balustrade runs from the wall to a light post, or to the rail of some steps
                 inside = (lo + 0.15 * (hi - lo), hi - 0.15 * (hi - lo))
                 panes = [(max(s, p), min(e, q)) for level, s, e in along[k] if inside[0] <= level <= inside[1] and s >= p - FRAME_MM * pt and e <= q + FRAME_MM * pt and min(e, q) - max(s, p) >= 0.3 * (q - p)]
                 if not panes or max(e for _s, e in panes) - min(s for s, _e in panes) < 0.85 * (q - p):

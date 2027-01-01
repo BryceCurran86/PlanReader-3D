@@ -127,10 +127,12 @@ def test_the_outline_goes_out_to_the_outer_face_only_where_the_printed_sizes_pro
 
 
 def test_glass_up_to_the_corner_of_the_building():
+    post = _solid(98, 100, 102, 104)
     segs = [_v(50.0, 100.0, 104.0), _v(98.0, 100.0, 104.0), _h(102.0, 51, 97)]
-    assert [o["gap_width_mm"] for o in glass_in_solid_walls(segs, SOLID[:1], mm_per_pt=MM)] == [2400.0]
-    assert not glass_in_solid_walls([_v(70.0, 100.0, 104.0), _v(98.0, 100.0, 104.0), _h(102.0, 71, 97)], SOLID[:1], mm_per_pt=MM)      # not against the wall
-    stub = [_solid(40, 100, 50, 104)]
+    assert [o["gap_width_mm"] for o in glass_in_solid_walls(segs, [SOLID[0], post], mm_per_pt=MM)] == [2400.0]
+    assert not glass_in_solid_walls(segs, SOLID[:1], mm_per_pt=MM)                       # a balustrade, out to a light post or the rail of some steps
+    assert not glass_in_solid_walls([_v(70.0, 100.0, 104.0), _v(98.0, 100.0, 104.0), _h(102.0, 71, 97)], [SOLID[0], post], mm_per_pt=MM)      # not against the wall
+    stub = [_solid(40, 100, 50, 104), post]
     assert not glass_in_solid_walls(segs, stub, mm_per_pt=MM)            # a stub of wall: a sliding door's pocket, or a rail at a stair
 
 
