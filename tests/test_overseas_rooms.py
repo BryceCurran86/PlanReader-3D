@@ -104,3 +104,11 @@ def test_a_door_leaf_drawn_as_its_four_corners_does_not_hide_the_doorway():
     leaf = {"type": "s", "color": (0, 0, 0), "width": 0.84, "items": [("qu", ((330, 200), (410, 200), (410, 204), (330, 204)))]}
     got = _rooms([_region("BEDROOM / BATHROOM", 30, 30, 800, 400)], _house() + [leaf])
     assert sorted((r["display_name"], round(r["area_m2"])) for r in got) == [("BATHROOM", 14), ("BEDROOM", 14)]
+
+
+def test_one_bathroom_read_in_two_halves_is_one():
+    halves = [_region("BATHROOM", 410, 30, 600, 400), _region("BATHROOM", 606, 30, 800, 400, "outlined-region-2")]
+    got = _rooms([_region("BEDROOM", 30, 30, 400, 400, "outlined-region-3"), *halves], _house(), names=[*NAMES, ("BATHROOM", 602, 203)])
+    assert sorted((r["display_name"], round(r["area_m2"])) for r in got) == [("BATHROOM", 14), ("BEDROOM", 14)]
+    twice = _rooms([_region("BEDROOM", 30, 30, 400, 400, "outlined-region-3"), *halves], _house(), names=[NAMES[0], ("BATHROOM", 500, 200), ("BATHROOM", 700, 200)])
+    assert sum(r["display_name"] == "BATHROOM" for r in twice) == 2

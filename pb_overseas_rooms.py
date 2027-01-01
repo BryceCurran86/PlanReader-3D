@@ -21,6 +21,7 @@ MIN_SPACE_M2 = 0.3
 LEAST_PIECE_M2 = 0.1
 MOSTLY = 0.7
 RIM_MM = 150.0
+SAME_PRINT_MM = 300.0                    # a name read twice, off the page and off the picture
 SPILT_SHARE = 0.02
 ISLAND_M2 = 4.5                         # a bed, a bath or a bench with two lines round it, and floor all round that
 WIDEST_DOORWAY_MM = 1500.0
@@ -148,7 +149,10 @@ def rooms_between_their_walls(regions: Sequence[Mapping[str, Any]], names: Seque
         if n in run_on or n in gone or regions[n].get("role") != "named_region" or len(held[n]) != 1:
             continue
         place = places[held[n][0]]
-        kept = max(_polygons(s.intersection(place.buffer(LINE_MM / mm_per_pt, join_style=2))), key=lambda g: g.area, default=s)
+        rim = RIM_MM / 2 / mm_per_pt                                         # the bath in a bathroom is floor of the room
+        floor = shapely.union_all([place, *(g for g in spaces if g is not place and g.area * m2 < MIN_PART_M2 and g.intersection(s).area > MOSTLY * g.area)])
+        floor = floor.buffer(rim, join_style=2).buffer(LINE_MM / mm_per_pt - rim, join_style=2)
+        kept = max(_polygons(s.intersection(floor)), key=lambda g: g.area, default=s)
         if s.area * 0.7 < kept.area < (1 - SPILT_SHARE) * s.area:           # it runs on into the wall
             shapes[n], regions[n] = kept, _with_shape(regions[n], kept, m2)
     beds = [shapes[n] for n in gone]
@@ -163,6 +167,21 @@ def rooms_between_their_walls(regions: Sequence[Mapping[str, Any]], names: Seque
                 whole_room = shapely.union_all([shapes[n], *inside]).buffer(1.5, join_style=2).buffer(-1.5, join_style=2)
                 shapes[n] = max(_polygons(whole_room), key=lambda g: g.area)
                 regions[n] = _with_shape(regions[n], shapes[n], m2)
+    for k, place in enumerate(places):
+        same: dict[str, list[int]] = {}
+        for n in shapes:
+            if n not in run_on and n not in gone and regions[n].get("role") == "named_region" and held[n] == [k]:
+                same.setdefault(str(regions[n].get("display_name")), []).append(n)
+        for name, halves in same.items():
+            there = [at for said, at in printed if said == name and place.covers(at)]
+            times = sum(not any(at.distance(was) * mm_per_pt < SAME_PRINT_MM for was in there[:i]) for i, at in enumerate(there))
+            if len(halves) > 1 and times == 1:                  # one room with its name printed once, read in two halves
+                together = shapely.union_all([shapes[n] for n in halves]).buffer(RIM_MM / 2 / mm_per_pt, join_style=2).buffer(-RIM_MM / 2 / mm_per_pt, join_style=2)
+                if len(_polygons(together)) == 1:
+                    first = halves[0]
+                    shapes[first] = _polygons(together.intersection(place.buffer(LINE_MM / mm_per_pt, join_style=2)))[0]
+                    regions[first] = {**_with_shape(regions[first], shapes[first], m2), "room_basis": BASIS}
+                    gone |= set(halves[1:])
     for n in gone:
         shapes.pop(n)
     for n in run_on:                                    # the last corner of a room cut up goes with the rest
