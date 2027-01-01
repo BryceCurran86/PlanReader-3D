@@ -137,7 +137,7 @@ def _site(st: Any, priced: Mapping[str, Any], job: str, key: str) -> None:
 def _whole_building_in_3d(st: Any, report: Mapping[str, Any], priced: Mapping[str, Any], job: str, key: str) -> None:
     """One 3D model of all the storeys, for each building whose storeys are known to stand one over another."""
     from pb_company_plan import vr_not_included
-    from pb_vr_ordered_geometry_exporter import buildings_to_stack
+    from pb_vr_ordered_geometry_exporter import buildings_to_stack, no_3d_walls_message
 
     if no_vr := vr_not_included(st):
         st.info(no_vr)
@@ -150,6 +150,9 @@ def _whole_building_in_3d(st: Any, report: Mapping[str, Any], priced: Mapping[st
             from pb_vr_local_suite_server import make_qr_badge_svg, publish_workspace_to_local_vr
 
             manifest, design = building_in_3d(report, pages, job)
+            no_height = no_3d_walls_message(pages)
+            if not design["geometry"]["walls"]:
+                raise ValueError(no_height or "no walls could be placed for these plans")
             company_id = st.session_state.get("company_id") if hasattr(st, "session_state") else None
             made = publish_workspace_to_local_vr(f"ws-{job}-building-{n}", manifest=manifest, design_draft=design, base_live_costing=whole_cost({**priced, "pages": [
                 p for p in priced["pages"] if p.get("page_index") in {q["page_index"] for q in pages}]}), organization_id=company_id)
@@ -158,6 +161,8 @@ def _whole_building_in_3d(st: Any, report: Mapping[str, Any], priced: Mapping[st
             continue
         said = design["orderedGeometrySummary"]
         st.success(f"{said['storeyCount']} storeys are ready. On this computer: {made['desktop_url']}. On the headset: {made['quest3_url']}")
+        if no_height:
+            st.warning(no_height)
         if said["pagesNotShown"]:
             st.warning("The 3D editor cannot hold this whole building. Not shown: PDF page " + ", ".join(str(i) for i in said["pagesNotShown"]) + ".")
         if said["itemsNotShown"]:

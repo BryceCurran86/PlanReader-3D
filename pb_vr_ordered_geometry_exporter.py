@@ -2324,6 +2324,22 @@ def _wall_point(walls: Sequence[Mapping[str, Any]], x: float, z: float, height_m
     return best[1] if best else None
 
 
+def source_wall_height_mm(page_result: Mapping[str, Any]) -> float | None:
+    """The wall height read for this plan or typed in for it. Without one its walls cannot stand in 3D."""
+    he = (page_result.get("residential_review") or {}).get("heights_evidence") or {}
+    high = he.get("ceiling_height_mm") or he.get("plate_height_mm") or page_result.get("authenticated_ceiling_height_mm")     # or printed in the rooms
+    return float(high) if isinstance(high, (int, float)) and high > 0 else None
+
+
+def no_3d_walls_message(pages: Sequence[Mapping[str, Any]]) -> str:
+    """Which of these plans cannot stand in 3D for want of a wall height, and what to do. Empty when none."""
+    bare = [int(p.get("page_index", 0)) + 1 for p in pages if source_wall_height_mm(p) is None]
+    if not bare:
+        return ""
+    return (f"No wall height was found for PDF page{'s' if len(bare) > 1 else ''} {', '.join(map(str, bare))}, so {'their' if len(bare) > 1 else 'its'} walls are not in the 3D house. "
+            "Enter the wall height for that page on the review screen, press \"Use these wall heights\", then publish.")
+
+
 def build_vr_editable_design_from_ordered_geometry(
     page_result: Mapping[str, Any],
     manifest: Mapping[str, Any],
@@ -2340,9 +2356,8 @@ def build_vr_editable_design_from_ordered_geometry(
     """
     ev = page_result.get("residential_review") or {}
     he = ev.get("heights_evidence") or {}
-    src_wall_h_mm = he.get("ceiling_height_mm") or he.get("plate_height_mm") or page_result.get("authenticated_ceiling_height_mm")     # or printed in the rooms
-    if isinstance(src_wall_h_mm, (int, float)) and src_wall_h_mm > 0:
-        wall_h_mm = float(src_wall_h_mm)
+    if (src_wall_h_mm := source_wall_height_mm(page_result)) is not None:
+        wall_h_mm = src_wall_h_mm
         height_authority = "authenticated_source_height"
     elif isinstance(user_confirmed_wall_height_mm, (int, float)) and 1800.0 <= float(user_confirmed_wall_height_mm) <= 6000.0:
         wall_h_mm = float(user_confirmed_wall_height_mm)
