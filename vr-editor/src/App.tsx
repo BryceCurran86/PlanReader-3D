@@ -246,6 +246,7 @@ export function App() {
   const [coPresenceDrawerOpen, setCoPresenceDrawerOpen] = useState(false);
   const [coPresencePeers, setCoPresencePeers] = useState<CoPresencePeer[]>([]);
   const [questHttpsOrigin, setQuestHttpsOrigin] = useState<string>("");
+  const [clientAccess, setClientAccess] = useState<string>("");
   const [coPresenceDraftRev, setCoPresenceDraftRev] = useState(1);
   const [roomsBulkOpen, setRoomsBulkOpen] = useState(false);
   const [selectedRoomIds, setSelectedRoomIds] = useState<string[]>([]);
@@ -525,7 +526,8 @@ export function App() {
   useEffect(() => {
     void fetch("/api/health")
       .then(r => (r.ok ? r.json() : null))
-      .then((h: { quest_https_url?: string } | null) => {
+      .then((h: { quest_https_url?: string; client_access?: string } | null) => {
+        if (h?.client_access) setClientAccess(h.client_access);
         if (h?.quest_https_url) setQuestHttpsOrigin(h.quest_https_url);
       })
       .catch(() => {});
@@ -2103,7 +2105,7 @@ export function App() {
             onChange={e => {
               const slug = e.currentTarget.value;
               if (slug) {
-                window.location.href = `/?workspace=${encodeURIComponent(slug)}`;
+                window.location.href = `${window.location.pathname}?workspace=${encodeURIComponent(slug)}`;
               }
             }}
           >
@@ -2478,14 +2480,14 @@ export function App() {
           <button type="button" onClick={() => {
             const base = questHttpsOrigin || window.location.origin;
             const ws = manifest.scope.workspaceId || new URLSearchParams(window.location.search).get("workspace") || "";
-            const url = buildClientJoinUrl(base, ws, coPresenceRoomInput || ws || "HOUSE1", "Client 1", "client");
+            const url = buildClientJoinUrl(base, ws, coPresenceRoomInput || ws || "HOUSE1", "Client 1", "client", clientAccess);
             void navigator.clipboard?.writeText(url).catch(() => {});
             setToolMessage(`Copied Client 1 Quest 3 link: ${url}`);
           }}>Copy Client 1 Quest 3 Link</button>
           <button type="button" onClick={() => {
             const base = questHttpsOrigin || window.location.origin;
             const ws = manifest.scope.workspaceId || new URLSearchParams(window.location.search).get("workspace") || "";
-            const url = buildClientJoinUrl(base, ws, coPresenceRoomInput || ws || "HOUSE1", "Client 2", "client");
+            const url = buildClientJoinUrl(base, ws, coPresenceRoomInput || ws || "HOUSE1", "Client 2", "client", clientAccess);
             void navigator.clipboard?.writeText(url).catch(() => {});
             setToolMessage(`Copied Client 2 Quest 3 link: ${url}`);
           }}>Copy Client 2 Quest 3 Link</button>
@@ -2516,7 +2518,7 @@ export function App() {
             {(() => {
               const base = questHttpsOrigin || window.location.origin;
               const ws = manifest.scope.workspaceId || new URLSearchParams(window.location.search).get("workspace") || "";
-              const c1Url = buildClientJoinUrl(base, ws, coPresenceRoomInput || ws || "HOUSE1", "Client 1", "client");
+              const c1Url = buildClientJoinUrl(base, ws, coPresenceRoomInput || ws || "HOUSE1", "Client 1", "client", clientAccess);
               return (
                 <div style={{ display: "flex", alignItems: "center", gap: "10px", background: "#fff", color: "#0f172a", padding: "6px 10px", borderRadius: "8px" }}>
                   <img src={buildServerQrImageUrl(c1Url)} alt="Quest 3 Multi-VR Join QR Code" width={92} height={92} style={{ display: "block" }} />
