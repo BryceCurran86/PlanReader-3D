@@ -496,6 +496,8 @@ def compute_independent_residential_measurements(
     wall_room_rows: list[dict[str, Any]] = []
 
     wall_h_m = (float(wall_height_mm) / 1000.0) if (isinstance(wall_height_mm, (int, float)) and wall_height_mm > 0) else None
+    from pb_residential_room_ceiling_heights import room_ceiling_heights
+    own_heights_mm = room_ceiling_heights(regions, page_words) if wall_h_m is not None else {}
     deducted_opening_faces: set[tuple[str, str]] = set()
     total_gross_wall_m2 = 0.0
     total_deduction_m2 = 0.0
@@ -674,7 +676,8 @@ def compute_independent_residential_measurements(
                                   "counted_in_region_id": inside_parent.get(rid),
                                   "reason": "counted_in_open_plan_room" if rid in inside_parent else "outdoor_space"})
         elif wall_h_m is not None:
-            gross_m2 = perim_m * wall_h_m
+            room_h_m = own_heights_mm[rid] / 1000.0 if rid in own_heights_mm else wall_h_m
+            gross_m2 = perim_m * room_h_m
             deduct_m2 = 0.0
             above_head_m2 = 0.0
             deducted_ids: list[str] = []
@@ -699,7 +702,8 @@ def compute_independent_residential_measurements(
                 "region_id": rid,
                 "display_name": name,
                 "wall_perimeter_m": round(perim_m, 4),
-                "wall_height_m": round(wall_h_m, 4),
+                "wall_height_m": round(room_h_m, 4),
+                **({"wall_height_basis": "printed_in_the_room"} if rid in own_heights_mm else {}),
                 "gross_wall_area_m2": round(gross_m2, 4),
                 "opening_deduction_m2": round(deduct_m2, 4),
                 "preserved_wall_above_head_m2": round(above_head_m2, 4),

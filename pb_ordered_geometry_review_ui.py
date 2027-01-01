@@ -835,6 +835,7 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                             try:
                                 import json as _vr_json
                                 from pb_vr_ordered_geometry_exporter import (
+                                    assumed_wall_height_message,
                                     build_vr_editable_design_from_ordered_geometry,
                                     build_vr_scene_manifest_from_ordered_geometry,
                                     takeoff_reference,
@@ -848,7 +849,10 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                                 _vr_design = build_vr_editable_design_from_ordered_geometry(page, _vr_manifest)
                                 _vr_manifest["takeoffReference"] = {"storeys": takeoff_reference([page])["storeys"][:1]}
                                 _vr_sum = _vr_design.get("orderedGeometrySummary") or {}
-                                st.caption(
+                                _vr_ready = bool(_vr_design["geometry"]["walls"])
+                                if not _vr_ready:
+                                    st.warning("The 3D house is not ready. No rooms or walls could be placed for this plan.")
+                                else: st.caption(
                                     f"3D/VR Model Ready: {_vr_sum.get('exteriorWalls', 0)} exterior walls · "
                                     f"{_vr_sum.get('internalWalls', 0)} internal walls · "
                                     f"{_vr_sum.get('doors', 0)} doors · {_vr_sum.get('windows', 0)} windows · "
@@ -856,6 +860,8 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                                     f"{_vr_sum.get('placedFixtures', 0)} fixtures · {_vr_sum.get('placedDownlights', 0)} downlights · "
                                     f"{_vr_sum.get('roofMode', 'off')} roof ({_vr_sum.get('roofPitchDeg') or 'n/a'}°)"
                                 )
+                                if _vr_ready and (_assumed := assumed_wall_height_message([page])):
+                                    st.warning(_assumed)
                                 st.download_button(
                                     "Download VR Review Scene (review_scene.json)",
                                     data=_vr_json.dumps(_vr_manifest, indent=2),
@@ -873,7 +879,7 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                                 from pb_company_plan import vr_not_included
                                 if no_vr := vr_not_included(st):
                                     st.info(no_vr)
-                                elif hasattr(st, "button") and st.button(
+                                elif _vr_ready and hasattr(st, "button") and st.button(
                                     "Publish & Launch in Live 3D / Quest 3 VR",
                                     key=f"ordered_vr_publish_{workspace_id}_{document_id}_{page['page_index']}",
                                 ):
@@ -892,8 +898,8 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                                     )
                                     if hasattr(st, "markdown"):
                                         st.markdown(make_qr_badge_svg(_pub["quest3_url"]), unsafe_allow_html=True)
-                            except Exception:
-                                pass
+                            except Exception as _vr_error:
+                                st.warning(f"The 3D house could not be made: {_vr_error}")
                             # Phase C (T61-T66) Commercial Exports: Branded Quote PDF, Trade RFQs ZIP, Formula Excel BOQ, Audit PDF, Options & Accounting
                             try:
                                 from pb_residential_commercial_outputs import (

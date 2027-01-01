@@ -28,7 +28,9 @@ _CENT = Decimal("0.01")
 _HUNDRED = Decimal("100")
 
 _ROOF_PITCH_RE = re.compile(
-    r"(?:ROOF\s+SHEETING\s*@?\s*|PITCH\s*[:=@]?\s*|@\s*)(\d{1,2}(?:\.\d+)?)\s*(?:°|DEG(?:REES?)?)(?:\s*PITCH)?",
+    r"(?:ROOF\s+SHEETING\s*@?\s*|PITCH\s*[:=@]?\s*|@\s*)(\d{1,2}(?:\.\d+)?)\s*(?:[°º]|DEG(?:REES?)?)(?:\s*PITCH)?"
+    # "Roof @ 3o Pitch", "30° initial pitch": the degree sign may be typed as a letter o, but only where the word follows
+    r"|(?<![\d.])(\d{1,2}(?:\.\d+)?)\s*(?:[°ºo]|DEG(?:REES?)?)\s*(?:INITIAL\s+|ROOF\s+)?PITCH",
     re.IGNORECASE,
 )
 _ROOF_MATERIAL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -620,7 +622,7 @@ def extract_and_measure_roof_exterior_envelope(
             ocr_lines = [line for line in ocr_lines if line]
             for text in [flat_txt, *ocr_lines]:
                 for m in _ROOF_PITCH_RE.finditer(text):
-                    val = round(float(m.group(1)), 1)
+                    val = round(float(m.group(1) or m.group(2)), 1)
                     if 1.0 <= val <= 55.0:
                         pitches_found[val] += 1
             for name, pat in _ROOF_MATERIAL_PATTERNS:

@@ -868,7 +868,7 @@ def create_vr_handler(
                     base_file = wdir / "base_costing.json"
                     base_cost = json.loads(base_file.read_text(encoding="utf-8")) if base_file.is_file() else {"lines": [], "subtotal_ex_gst": 0.0, "grand_total_inc_gst": 0.0}
                     from pb_vr_ordered_geometry_exporter import recalculate_takeoff_from_vr_draft
-                    recalc = recalculate_takeoff_from_vr_draft(base_cost, body.get("draft") or draft_data)
+                    recalc = recalculate_takeoff_from_vr_draft(base_cost, body.get("draft") or draft_data, published_vr_draft=_published_design(wdir))
                     approval_id = None
                     sf = wdir / "client_signoffs.jsonl"
                     if sf.is_file():
