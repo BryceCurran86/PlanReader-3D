@@ -2453,6 +2453,9 @@ def build_vr_editable_design_from_ordered_geometry(
     _res_rev = page_result.get("residential_review") if isinstance(page_result.get("residential_review"), Mapping) else {}
     source_fx = page_result.get("source_fixtures_and_electrical") or _res_rev.get("source_fixtures_and_electrical") or {}
     _floors_under_fittings(room_entries, source_fx.get("floor_fixtures") or (), scale_m)
+    if direct_cad_segs:
+        from pb_residential_wall_segments import without_breakfast_bars
+        direct_cad_segs = without_breakfast_bars(direct_cad_segs, page_result.get("regions") or (), source_fx.get("floor_fixtures") or (), scale_m * 1000.0)
     internal_segs = _extract_internal_wall_segments_m(room_entries, ext_ring or (), ox=ox, oy=oy)
     using_direct_cad_walls = False
     if direct_cad_segs:

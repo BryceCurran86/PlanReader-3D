@@ -893,20 +893,25 @@ def _extract_merged_cad_wall_centerlines(
             c = float(cl["c"])
             ivs = sorted((lo, hi, th) for _, lo, hi, th in cl["items"])
             cur_lo, cur_hi, max_th = ivs[0]
+            longest = ivs[0]
             for lo, hi, th in ivs[1:]:
                 if lo <= cur_hi + gap_tol_pt:
                     cur_hi = max(cur_hi, hi)
                     max_th = max(max_th, th)
+                    longest = max(longest, (lo, hi, th), key=lambda v: v[1] - v[0])
                 else:
                     if (cur_hi - cur_lo) * mm_per_pt >= 250.0:
                         s_pt = [round(cur_lo, 2), round(c, 2)] if ax == "H" else [round(c, 2), round(cur_lo, 2)]
                         e_pt = [round(cur_hi, 2), round(c, 2)] if ax == "H" else [round(c, 2), round(cur_hi, 2)]
-                        out.append({"start": s_pt, "end": e_pt, "thickness_mm": round(max_th, 1)})
+                        out.append({"start": s_pt, "end": e_pt, "thickness_mm": round(max_th, 1),
+                            **({"main_thickness_mm": round(longest[2], 1)} if max_th - longest[2] > 12.0 else {})})
                     cur_lo, cur_hi, max_th = lo, hi, th
+                    longest = (lo, hi, th)
             if (cur_hi - cur_lo) * mm_per_pt >= 250.0:
                 s_pt = [round(cur_lo, 2), round(c, 2)] if ax == "H" else [round(c, 2), round(cur_lo, 2)]
                 e_pt = [round(cur_hi, 2), round(c, 2)] if ax == "H" else [round(c, 2), round(cur_hi, 2)]
-                out.append({"start": s_pt, "end": e_pt, "thickness_mm": round(max_th, 1)})
+                out.append({"start": s_pt, "end": e_pt, "thickness_mm": round(max_th, 1),
+                            **({"main_thickness_mm": round(longest[2], 1)} if max_th - longest[2] > 12.0 else {})})
     n_ortho = len(segs)
     for a_idx, (s_pt, e_pt, th_mm) in enumerate(angled_segs):
         if (n_ortho + a_idx) in best_comp:
@@ -2642,6 +2647,7 @@ def trace_outlined_vector_floor_plan(
                 if again.get("scale_confirmed_by"):
                     return again
 
+        from pb_residential_wall_segments import walls_among
         return {
             "page_index": page_index,
             "source_sha256": digest,
@@ -2656,7 +2662,7 @@ def trace_outlined_vector_floor_plan(
             "scale_set_by_dimensions": scale_correction,
             "wall_inventory_sha256": wall_sha,
             "wall_bar_count": len(bars),
-            "structural_wall_segments_pdf_pts": _extract_merged_cad_wall_centerlines(bars, mm_per_pt),
+            "structural_wall_segments_pdf_pts": walls_among(_extract_merged_cad_wall_centerlines(bars, mm_per_pt), drw, regions, exterior_wall_envelope, mm_per_pt),
             "key_legend_map": key_map,
             "ocr_room_anchor_count": len(room_anchors),
             "authenticated_ceiling_height_mm": ceiling_height_mm,
