@@ -146,3 +146,13 @@ def test_a_cooktop_read_slightly_through_the_wall_behind_it_ends_at_that_wall():
     found = read([*wall, *bench, *cooktop], [room("KITCHEN", 0, 0, 2000, 3000)], (2000, 3000))
     hob = next(f for f in found if f["kind"] == "cooktop")
     assert round(hob["bounds_pt"][1] * MM, -1) == 0
+
+
+def test_a_vanity_whose_wall_line_is_broken_at_the_tap_is_read_whole():
+    bath = [rect(1300, 2250, 3000, 3000), rounded(1370, 2320, 2930, 2930, 150)]
+    vanity = [line((550, 1000), (550, 2200)), line((0, 1000), (550, 1000)), line((0, 2200), (550, 2200)), rounded(100, 1400, 450, 1800), ring(275, 1600, 25)]
+    outside = [line((-90, -90), (3090, -90)), line((3090, -90), (3090, 3090)), line((3090, 3090), (-90, 3090)), line((0, 0), (3000, 0)), line((3000, 0), (3000, 3000)), line((0, 3000), (3000, 3000))]
+    wall = [line((0, 0), (0, 1550)), line((0, 1650), (0, 3000))]                # broken where the tap crosses it
+    got = drawn_fixtures([*outside, *wall, *vanity, *bath], [room("BATH", 0, 0, 3000, 3000)], mm_per_pt=MM, walls=walls(3000, 3000), words=())
+    found = [f for f in got if f["kind"] == "vanity"]
+    assert len(found) == 1 and round(found[0]["width_m"], 1) == 1.2 and found[0]["wall_side"] == "west"

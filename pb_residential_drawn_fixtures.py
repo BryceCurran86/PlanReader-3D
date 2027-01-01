@@ -343,6 +343,10 @@ class _Plan:
             lo, hi, near, far = b[k], b[k + 2], b[1 - k], b[3 - k]
             slack = 45.0 / mm
             over = [r for r in self.lines[upright] if r[1] <= lo + slack and r[2] >= hi - slack]
+            # the wall's line behind a basin is broken where its tap crosses it
+            part = [r for r in self.lines[upright] if min(r[2], hi) > max(r[1], lo) and r not in over]
+            over += [(p[0], p[1], q[2]) for p in part for q in part if abs(p[0] - q[0]) * mm <= 15.0 and 0.0 <= (q[1] - p[2]) * mm <= TAP_MM
+                     and p[1] <= lo + slack and q[2] >= hi - slack]
             before = sorted((r for r in over if r[0] <= near + slack and (near - r[0]) * mm <= 720.0), key=lambda r: -r[0])
             after = sorted((r for r in over if r[0] >= far - slack and (r[0] - far) * mm <= 720.0), key=lambda r: r[0])
             # the fitting's own edge is not its bench's: that one runs on past it
@@ -916,6 +920,7 @@ def _marked(words, shapes, plan: "_Plan", mm: float) -> list[dict[str, Any]]:
 
 
 OVERHEAD_RE = re.compile(r"(?:O\.?/?H\.?(?:C'?S?\.?)?|O/?HEADS?|OVERHEADS?)", re.IGNORECASE)
+TAP_MM = 130.0
 OVERHEAD_OFF_THE_WALL_MM = (280.0, 375.0)
 
 
