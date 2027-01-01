@@ -591,6 +591,80 @@ def _drainers(shapes, plan: _Plan, mm: float) -> list[tuple[float, float, float,
     return _merge(out, 0.0)
 
 
+def _sheeted_sinks(strokes, shapes, plan: _Plan, mm: float) -> list[tuple[float, float, float, float]]:
+    """A kitchen sink drawn whole: its sheet, with two or three bowls side by side set in from the edge, or one bowl beside its grooves."""
+    rings = _apart_points([q["poly"].centroid for q in shapes if q["round"] > 0.84 and 90.0 <= q["long"] <= 300.0], 60.0 / mm)
+    small = [q for q in shapes if q["fills"] >= 0.93 and 180.0 <= q["short"] <= 480.0 and 280.0 <= q["long"] <= 520.0]
+    out = []
+    for sheet in shapes:
+        if not (sheet["fills"] >= 0.96 and 340.0 <= sheet["short"] <= 620.0 and 540.0 <= sheet["long"] <= 1250.0):
+            continue
+        c = sheet["poly"].centroid
+        if not KITCHEN_RE.search(plan.room_at(c.x, c.y)) or sum(sheet["poly"].contains(r) for r in rings) >= 3:
+            continue
+        inner, bowls = box(*sheet["b"]).buffer(-8.0 / mm), []
+        for q in sorted((q for q in small if inner.contains(q["poly"])), key=lambda q: -q["poly"].area):
+            if not any(q["poly"].intersects(o["poly"]) for o in bowls):
+                bowls.append(q)
+        k = 1 if sheet["h"] > sheet["w"] else 0                      # the way the sheet runs
+        level = lambda q, o: min(q["b"][3 - k], o["b"][3 - k]) - max(q["b"][1 - k], o["b"][1 - k]) >= 0.7 * min(q["b"][3 - k] - q["b"][1 - k], o["b"][3 - k] - o["b"][1 - k])
+        whole = 2 <= len(bowls) <= 3 and all(level(bowls[0], o) for o in bowls[1:])
+        if not whole and len(bowls) == 1:
+            bare = inner.difference(box(*bowls[0]["b"]))
+            for i in (0, 1):
+                at = sorted((a[1 - i] + b[1 - i]) / 2.0 * mm for a, b, *_ in strokes if abs(a[1 - i] - b[1 - i]) * mm <= 5.0 and 180.0 <= abs(a[i] - b[i]) * mm <= 560.0
+                            and bare.contains(Point(a)) and bare.contains(Point(b)))
+                whole = whole or len([1 for p, q in zip(at, at[1:]) if 12.0 <= q - p <= 90.0]) >= 3
+        if whole:
+            out.append(tuple(sheet["b"]))
+    return _merge(out, 0.0)
+
+
+def _top_round(sink, plan: _Plan, room: str, mm: float) -> dict[str, Any] | None:
+    """The bench or peninsula a whole sink is set in: its front and back lines run on past the sink both ways, out to the lines or walls that close its ends."""
+    up = (sink[3] - sink[1]) > (sink[2] - sink[0])
+    k = 1 if up else 0                                          # along the sink, and across it
+    lo, hi, near, far = sink[k], sink[k + 2], sink[1 - k], sink[3 - k]
+    slack, middle = 20.0 / mm, (lo + hi) / 2.0
+    past = [r for r in plan.lines[up] if r[1] <= lo - 1.5 * slack and r[2] >= hi + 1.5 * slack and (r[2] - r[1]) >= (hi - lo) + 150.0 / mm]
+    ways = ("west", "east") if up else ("north", "south")
+    edge, back = [0.0, 0.0], None
+    for n, (at, sign) in enumerate(((near, -1), (far, 1))):
+        found = min((r[0] for r in past if -5.0 <= (r[0] - at) * sign * mm <= 480.0), key=lambda v: abs(v - at), default=None)
+        if back is None and found is not None and abs(found - at) * mm <= 200.0:          # its own back line: a strip drawn behind it may be a breakfast bar
+            back = ways[n] if plan.wall_behind(*((found, middle) if up else (middle, found)), (sign, 0) if up else (0, sign)) == 2 else None
+            edge[n] = found
+            continue
+        for step in range(0, 200, 20) if back is None else ():
+            v = at + sign * step / mm
+            if found is not None and (v - found) * sign * mm > 20.0:
+                break
+            if plan.walls.intersects(LineString([(v, lo), (v, hi)] if up else [(lo, v), (hi, v)])):
+                found, back = v, ways[n]
+                break
+        if found is None:
+            return None
+        edge[n] = found
+    deep = (edge[1] - edge[0]) * mm
+    if not 450.0 <= deep <= ISLAND_DEPTH_MM[1]:
+        return None
+    line = [r for r in past if min(abs(r[0] - v) for v in edge) * mm <= 5.0]
+    if not line:
+        return None
+    ends = [max(r[1] for r in line), min(r[2] for r in line)]
+    for r in plan.lines[not up]:
+        if (min(r[2], edge[1]) - max(r[1], edge[0])) * mm >= 0.94 * deep:           # a machine or the sink itself stops short of the edges
+            if ends[0] < r[0] <= lo + slack:
+                ends[0] = r[0]
+            elif hi - slack <= r[0] < ends[1]:
+                ends[1] = r[0]
+    long = (ends[1] - ends[0]) * mm
+    if not (hi - lo) * mm <= long <= 6500.0:
+        return None
+    b = (edge[0], ends[0], edge[1], ends[1]) if up else (ends[0], edge[0], ends[1], edge[1])
+    return {"b": b, "back": back, "upright": up, "long": long, "deep": deep, "room": room}
+
+
 def _gridded_tops(burners, bowls, plan: _Plan, mm: float) -> list[tuple[float, float, float, float]]:
     """A cooktop whose corner burners are lost under its trivets: a top's rectangle round a middle burner, ruled across both ways."""
     out = []
@@ -1382,6 +1456,7 @@ def drawn_fixtures(drawings: Sequence[Mapping[str, Any]], regions: Sequence[Mapp
     machines = [box(*(m.get("drawn") or m["b"])) for m in marked]                          # the drum or the tray drawn in a machine is no sink
     bowls = [s for s in bowls if not any(m.contains(s["poly"].centroid) for m in machines) and not (UNNAMED_RE.search(plan.room_at(*s["poly"].centroid.coords[0])) and _tagged(s["poly"], plan, mm))]
     drainers = [b for b in _drainers(shapes, plan, mm) if not any(box(*b).intersects(box(*c)) for _k, c in fittings)]
+    drainers += [b for b in _sheeted_sinks(strokes, shapes, plan, mm) if not any(box(*b).intersects(box(*c)) for c in [*drainers, *(c for _k, c in fittings)])]
     if pictured:
         found = _symbols(drawings, plan, [*taken, *(box(*t["b"]) for t in toilets)], mm)
         whole = unary_union([box(*b).buffer(60.0 / mm) for _k, b in found]) if found else Polygon()
@@ -1429,6 +1504,8 @@ def drawn_fixtures(drawings: Sequence[Mapping[str, Any]], regions: Sequence[Mapp
             continue
         if bench is None and not wet and not laundry:
             bench = next((o for o in benches if not o["back"] and box(*o["b"]).contains(box(*b))), None)
+            if bench is None and b in drainers:                     # the top drawn round a whole sink, out from a wall or between two cupboards
+                bench = _top_round(b, plan, room, mm)
         if bench is None:
             if what == "cooktop" or not (wet or laundry):
                 continue

@@ -190,3 +190,28 @@ def test_a_shower_whose_falls_are_a_tick_at_each_corner_and_a_cross_at_the_waste
     drawn += [rect(x0, 100, x0 + 60, 160) for x0 in range(300, 2700, 200)]           # twelve tiles
     got = [f["kind"] for f in read(drawn, [room("BATH", 0, 0, 3000, 3000)], (3000, 3000))]
     assert got.count("shower") == 1
+
+
+CHAIRS = [rect(x, 4300, x + 300, 4600) for x in range(500, 4500, 400)]
+SHEET = [rect(2000, 2060, 3100, 2540), rect(2650, 2110, 3030, 2490)]                       # a sheet with one bowl
+GROOVES = [line((2080, y), (2500, y)) for y in range(2120, 2500, 60)]
+
+
+def _sinks(drawn, name="KITCHEN"):
+    got = read([*CHAIRS, *drawn], [room(name, 0, 0, 5000, 5000)], (5000, 5000), [])
+    return [f for f in got if f["kind"] == "kitchen_sink"], [f for f in got if f["kind"] in ("kitchen_bench", "kitchen_island")]
+
+
+def test_a_sink_drawn_whole_is_read_with_the_peninsula_it_is_set_in():
+    peninsula = [line((0, 2000), (3900, 2000)), line((0, 2800), (3900, 2800)), line((3900, 2000), (3900, 2800))]
+    sinks, tops = _sinks([*peninsula, *SHEET, *GROOVES])
+    assert len(sinks) == 1 and round(sinks[0]["bounds_pt"][0] * MM, -1) == 2000
+    assert len(tops) == 1 and round(tops[0]["width_m"], 1) == 3.9 and round(tops[0]["depth_m"], 1) == 0.8
+
+
+def test_one_square_in_a_box_is_no_sink_without_grooves_and_four_rings_are_a_cooktop():
+    peninsula = [line((0, 2000), (3900, 2000)), line((0, 2800), (3900, 2800)), line((3900, 2000), (3900, 2800))]
+    assert not _sinks([*peninsula, *SHEET])[0]
+    assert not _sinks([*peninsula, *SHEET, *GROOVES], "BED 1")[0]
+    two = [rect(2000, 2060, 2900, 2540), rect(2060, 2110, 2420, 2490), rect(2480, 2110, 2840, 2490)]
+    assert len(_sinks([*peninsula, *two])[0]) == 1
