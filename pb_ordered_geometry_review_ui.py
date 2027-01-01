@@ -18,6 +18,7 @@ from pb_geometry_fixed_wall_pipeline import (
     CONTROLLER_VERSION, REVIEW_STAGES, render_colour_coded_trace_overlay, render_fixed_regions, run_ordered_geometry,
 )
 from pb_shared_pdf_geometry_cache import GeometryCacheKey, SharedPdfGeometryCache
+from pb_region import current as region_now, measure, metric_rate, rate as to_local_rate, say, show_rooms_of, tax_rate
 from pb_sheet_names import sheet_type
 
 ORDERED_REVIEW = "Residential ordered geometry review"
@@ -277,7 +278,8 @@ def ordered_review_report(session, source, *, launch=False, refresh=False, progr
     typed_openings = {**usual, **entered_opening_heights(session, source)}
     from pb_plan_editor_ui import corrections_kept
     put_right = corrections_kept(source.digest)
-    key = source.cache_key("ordered-document-review" + "".join(f"-{p}:{h:g}" for p, h in [*sorted(typed.items()), *sorted(typed_openings.items())])
+    from pb_imperial_sheets import plans_from
+    key = source.cache_key("ordered-document-review" + (f"-country:{region_now().code}" if region_now().code != "AU" else "") + "".join(f"-{p}:{h:g}" for p, h in [*sorted(typed.items()), *sorted(typed_openings.items())])
                            + (f"-plan:{sha256(json.dumps(put_right, sort_keys=True).encode()).hexdigest()[:16]}" if put_right else ""))
     if refresh:
         if not launch:
@@ -299,7 +301,7 @@ def ordered_review_report(session, source, *, launch=False, refresh=False, progr
     from pb_residential_plan_corrections import plan_corrections
     from pb_residential_complete_trades import wall_tile_height_entered
     from pb_residential_upper_slabs import THICKNESS_KEY, upper_slab_thickness_entered
-    with (_ONE_AT_A_TIME, wall_heights_entered(typed), opening_heights_entered(typed_openings), plan_corrections(put_right),
+    with (_ONE_AT_A_TIME, plans_from(region_now().code), wall_heights_entered(typed), opening_heights_entered(typed_openings), plan_corrections(put_right),
           wall_tile_height_entered(typed_openings.get("wall_tile")), upper_slab_thickness_entered(typed_openings.get(THICKNESS_KEY))):
         result = _validated_candidate_report(
             _with_kept_readings(run_ordered_geometry)(source.path, expected_source_sha256=source.digest, progress=progress),
@@ -473,6 +475,7 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
         if report is None:
             st.info("Run the review once. Changing pages will reuse the same document result.")
             return
+        show_rooms_of(report)
         _names=printed_sheet_names(source)
         # the reading also takes titles off scans, which the quick look does not
         _names.update({s["page_index"]: s["page_title"] for s in (report.get("drawing_set_registration") or {}).get("sheets") or () if s.get("page_title")})
@@ -701,7 +704,7 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                                 st.caption("Persistent pricing and review acknowledgement require an authenticated estimator and company scope. Sign in with a company login to save or import rates.")
                             st.caption("Live Editable Trade Costing (AUD — edit any Unit Rate; save as Company Ratebook to persist across jobs):")
                             margin_pct = float(saved_rb.get("margin_pct", 0.0))
-                            gst_pct = float(saved_rb.get("gst_pct", 10.0))
+                            gst_pct = tax_rate(saved_rb.get("gst_pct"))
                             stud_override = saved_rb.get("stud_spacing_override_mm")
                             overrides: dict[str, float] = dict(saved_rb.get("rate_overrides") or {})
                             if hasattr(st, "number_input"):
@@ -713,13 +716,15 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                                     stud_idx = 1 if stud_override == 450 else (2 if stud_override == 600 else 0)
                                     picked_stud = c3.selectbox("Stud spacing override", stud_opts, index=stud_idx, key=f"ordered_stud_{workspace_id}_{document_id}_{page['page_index']}")
                                     stud_override = 450 if picked_stud == "450 mm" else (600 if picked_stud == "600 mm" else None)
+                            if region_now().code != "AU":
+                                st.info(f"PlanReader has no {region_now().name} prices yet. Lines stay at 0 until you enter your own rates. {region_now().tax_note}")
                             edit_rows = [
                                 {
                                     "rate_key": ln["rate_key"],
                                     "Item": ln["item"],
-                                    "Qty": ln["quantity"],
-                                    "Unit": ln["unit"],
-                                    "Rate (AUD)": overrides.get(ln["rate_key"], ln["unit_rate"]),
+                                    "Qty": measure(ln["quantity"], ln["unit"])[0],
+                                    "Unit": measure(ln["quantity"], ln["unit"])[1],
+                                    "Rate (AUD)": to_local_rate(overrides.get(ln["rate_key"], ln["unit_rate"]), ln["unit"]),
                                     "Total (AUD)": ln["line_total"],
                                 }
                                 for ln in live_cost["lines"]
@@ -727,6 +732,7 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                             if hasattr(st, "data_editor"):
                                 edited = st.data_editor(
                                     edit_rows,
+                                    column_config={k: say(k) for k in ("Rate (AUD)", "Total (AUD)")},
                                     disabled=["rate_key", "Item", "Qty", "Unit", "Total (AUD)"],
                                     hide_index=True,
                                     use_container_width=True,
@@ -735,8 +741,10 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                                 for er in edited or ():
                                     rk = er.get("rate_key")
                                     rv = er.get("Rate (AUD)")
-                                    if rk and isinstance(rv, (int, float)) and rv >= 0:
-                                        overrides[str(rk)] = float(rv)
+                                    was = next((ln for ln in live_cost["lines"] if ln["rate_key"] == rk), None)
+                                    if was and isinstance(rv, (int, float)) and rv >= 0:
+                                        kept_rate = overrides.get(rk, was["unit_rate"])
+                                        overrides[str(rk)] = kept_rate if rv == to_local_rate(kept_rate, was["unit"]) else float(metric_rate(rv, was["unit"]))
                             else:
                                 st.dataframe(edit_rows, use_container_width=True)
                             live_cost = compute_live_trade_costing(

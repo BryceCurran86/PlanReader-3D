@@ -14,6 +14,8 @@ from typing import Any, Iterator, Mapping, Optional, Sequence
 
 import fitz
 
+from pb_region import local_rows, tax_rate
+
 REVIEW, ESTIMATE = "Needs review", "Estimate"
 KEPT_VERSIONS = 20
 
@@ -31,7 +33,7 @@ def storeys(report: Mapping[str, Any]) -> Iterator[tuple[Mapping[str, Any], Mapp
 
 
 def _csv(rows: Sequence[Mapping[str, Any]]) -> bytes:
-    out = io.StringIO()
+    out, rows = io.StringIO(), local_rows(rows)
     if rows:
         names = list(dict.fromkeys(k for r in rows for k in r))
         w = csv.DictWriter(out, names)
@@ -54,7 +56,7 @@ def at_company_rates(report: Mapping[str, Any], book: Mapping[str, Any]) -> Mapp
             cost = compute_live_trade_costing(take, roof_exterior=take.get("roof_and_exterior") or page["residential_review"].get("roof_and_exterior"),
                                               complete_trades=take.get("complete_trades") or page["residential_review"].get("complete_trades"),
                                               rate_overrides=dict(book.get("rate_overrides") or {}), lms_splits=book.get("lms_splits"),
-                                              margin_pct=float(book.get("margin_pct") or 0.0), gst_pct=float(book.get("gst_pct", 10.0)))
+                                              margin_pct=float(book.get("margin_pct") or 0.0), gst_pct=book.get("gst_pct"))
             page = {**page, "residential_review": {**page["residential_review"], "unified_nine_trade_takeoff": {**take, "live_trade_costing": cost}}}
         pages.append(page)
     return {**report, "pages": pages}
@@ -65,13 +67,13 @@ def whole_cost(report: Mapping[str, Any]) -> dict[str, Any]:
     from pb_residential_roof_exterior_costing import cost_for_levels
 
     lines: dict[tuple[Any, ...], dict[str, Any]] = {}
-    margin = gst = 0.0
+    margin, gst = 0.0, None
     for page, schedule, _n in storeys(report):
         cost = _takeoff(page).get("live_trade_costing") or (page.get("residential_review") or {}).get("live_trade_costing")
         if not cost:
             continue
         cost = cost_for_levels(cost, schedule.get("levels_on_this_plan") or ())
-        margin, gst = float(cost.get("margin_pct") or margin), float(cost.get("gst_pct") or gst or 10.0)
+        margin, gst = float(cost.get("margin_pct") or margin), tax_rate(cost.get("gst_pct") if cost.get("gst_pct") is not None else gst)
         for line in cost.get("lines") or ():
             key = (line.get("rate_key"), line.get("unit"), line.get("unit_rate"))
             whole = lines.get(key)
@@ -82,6 +84,7 @@ def whole_cost(report: Mapping[str, Any]) -> dict[str, Any]:
                 whole[field] = round(float(whole.get(field) or 0.0) + float(line.get(field) or 0.0), 3 if field != "line_total" else 2)
             if line.get("check_first") and line["check_first"] not in str(whole.get("check_first") or ""):
                 whole["check_first"] = ". ".join(filter(None, (whole.get("check_first"), line["check_first"])))
+    gst = tax_rate(gst)
     sub = round(sum(float(x.get("line_total") or 0.0) for x in lines.values()), 2)
     up = round(sub * margin / 100.0, 2)
     tax = round((sub + up) * gst / 100.0, 2)

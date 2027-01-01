@@ -3070,13 +3070,14 @@ def recalculate_takeoff_from_vr_draft(
     away in the model, so an unedited model costs exactly what the take-off does.
     """
     from decimal import Decimal, ROUND_HALF_UP
+    from pb_region import current, starting_rate, tax_rate
     from pb_residential_roof_exterior_costing import DEFAULT_EDITABLE_TRADE_RATES_AUD
 
     live_qty_updates, metrics = _quantities_of_a_vr_draft(edited_vr_draft)
     published = _quantities_of_a_vr_draft(published_vr_draft)[0] if published_vr_draft else None
     overrides = dict(rate_overrides or {})
     m_pct = float(margin_pct if margin_pct is not None else base_live_costing.get("margin_pct") or 0.0)
-    g_pct = float(gst_pct if gst_pct is not None else base_live_costing.get("gst_pct") or 10.0)
+    g_pct = tax_rate(gst_pct if gst_pct is not None else base_live_costing.get("gst_pct"))
 
     def _m(d: Decimal) -> Decimal:
         return d.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
@@ -3097,7 +3098,7 @@ def recalculate_takeoff_from_vr_draft(
                 qty = max(0.0, measured + live_qty_updates.get(rk, 0.0) - published.get(rk, 0.0))
             if qty <= 0:
                 continue
-            rate = float(overrides.get(rk, ln.get("unit_rate") or (DEFAULT_EDITABLE_TRADE_RATES_AUD.get(rk) or {}).get("rate") or 0.0))
+            rate = float(overrides.get(rk, ln.get("unit_rate") or starting_rate(DEFAULT_EDITABLE_TRADE_RATES_AUD.get(rk) or {})))
             lt = _m(Decimal(str(round(qty, 4))) * Decimal(str(round(rate, 2))))
             sub_dec += lt
             new_lines.append({**dict(ln), "trade": str(ln.get("trade") or ln.get("item") or rk), "quantity": round(qty, 3), "unit_rate": round(rate, 2), "line_total": float(lt)})
@@ -3110,8 +3111,8 @@ def recalculate_takeoff_from_vr_draft(
             if qty <= 0:
                 continue
             spec = DEFAULT_EDITABLE_TRADE_RATES_AUD.get(rk) or {}
-            rate = float(overrides.get(rk, spec.get("rate") or 0.0))
-            if rate <= 0:
+            rate = float(overrides.get(rk, starting_rate(spec)))
+            if rate <= 0 and current().code == "AU":
                 continue
             lt = _m(Decimal(str(round(qty, 4))) * Decimal(str(round(rate, 2))))
             sub_dec += lt
