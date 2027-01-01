@@ -3,6 +3,7 @@ from collections import Counter
 
 import fitz
 import pytest
+from shapely.geometry import Point
 
 from pb_residential_drawn_fixtures import _Plan, drawn_fixtures
 
@@ -146,7 +147,7 @@ def pan(s, x, y):
     s.rect(x - 190, y, x + 190, y + 170)
     s.page.draw_oval(fitz.Rect((x - 185) / MM, (y + 180) / MM, (x + 185) / MM, (y + 640) / MM), width=0.3)
     for k in range(40):
-        s.line(100, 6000 + 9 * k, 130, 6000 + 9 * k)
+        s.line(100, 3200 + 9 * k, 130, 3200 + 9 * k)
 
 
 def test_a_room_with_no_name_is_a_bathroom_by_its_toilet():
@@ -171,3 +172,27 @@ def test_a_room_that_prints_kitchen_is_not_made_a_bathroom():
     pan(s, 1500, 500)
     s.word("KITCHEN", 2200, 2200)
     assert all(f["room_name"] != "BATHROOM (toilet drawn)" for f in s.read(room)[1])
+
+
+def test_tiling_cut_by_a_doors_swing_is_no_pan():
+    from shapely.geometry import Polygon
+
+    from pb_residential_drawn_fixtures import _like_a_pan
+    swing = Polygon([(0, 0), (10, 0), (10, 13), (7, 13), (3, 10), (1, 6)])
+    oval = Point(0, 0).buffer(5)
+    bin_ = Polygon([(0, 0), (10, 0), (10, 13), (0, 13)])
+    assert not _like_a_pan({"poly": swing, "fills": 0.8}) and _like_a_pan({"poly": oval, "fills": 0.78}) and not _like_a_pan({"poly": bin_, "fills": 1.0})
+
+
+def test_the_drum_in_a_washing_machine_is_no_sink():
+    s = Sheet()
+    room = s.room("LAUNDRY", 500, 500, 4000, 3500)
+    s.line(500, 1100, 4000, 1100)
+    s.rect(1000, 500, 1600, 1100)
+    s.rect(1100, 600, 1500, 1000)
+    s.ring(1300, 800, 40)
+    s.word("WM", 1300, 800)
+    for k in range(40):
+        s.line(100, 3200 + 9 * k, 130, 3200 + 9 * k)
+    kinds, _ = s.read(room)
+    assert kinds["washing_machine"] == 1 and not kinds["kitchen_sink"]

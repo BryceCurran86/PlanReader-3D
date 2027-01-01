@@ -348,6 +348,9 @@ class _Plan:
             # the fitting's own edge is not its bench's: that one runs on past it
             own = lambda r: r[1] >= lo - slack and r[2] <= hi + slack and min(abs(r[0] - near), abs(r[0] - far)) * mm <= 12.0
             before, after = [r for r in before if not own(r)] or before, [r for r in after if not own(r)] or after
+            tubs = [t.bounds for t in self.taken if WET_RE.search(self.room_at(t.centroid.x, t.centroid.y))]
+            beside = lambda r: any(min(abs(r[0] - t[1 - k]), abs(r[0] - t[3 - k])) * mm <= 25.0 and min(r[2], t[k + 2]) - max(r[1], t[k]) >= 0.6 * (r[2] - r[1]) for t in tubs)
+            before, after = ([r for r in rs if not beside(r)] for rs in (before, after))       # the edge of a bath is no bench's front
             for p in before[:5]:
                 for q in after[:5]:
                     deep = (q[0] - p[0]) * mm
@@ -910,11 +913,49 @@ def _baths(shapes, mm: float) -> list[tuple[float, float, float, float]]:
     return [b for b in out if max(b[2] - b[0], b[3] - b[1]) * mm >= 1300.0]
 
 
+ON_A_PAN = frozenset(("WC", "W", "C", "EX", "P", "S"))             # what a plan does print on a toilet
+
+
+def _tagged(poly, plan: _Plan, mm: float) -> bool:
+    """A bin with its letter in it, or a finish tag in its bubble."""
+    there = poly.buffer(60.0 / mm)
+    return any(there.contains(Point(*q)) for text, at in plan.named.items() if 1 <= len(text) <= 2 and text not in ON_A_PAN for q in at)
+
+
+def _evenness(poly) -> tuple[float, float]:
+    """How far a shape is the same either side of its middle line, up the sheet and across it: the worse first."""
+    from shapely.affinity import scale
+
+    x0, y0, x1, y1 = poly.bounds
+    at = ((x0 + x1) / 2.0, (y0 + y1) / 2.0)
+    worse, better = sorted(poly.intersection(scale(poly, *by, origin=at)).area / poly.area for by in ((-1, 1), (1, -1)))
+    return worse, better
+
+
+def _like_a_pan(s) -> bool:
+    """A pan is alike either side of its middle line, which tiling cut by a door's swing is not. Alike at both ends too and square, it is a bin."""
+    worse, better = _evenness(s["poly"])
+    return better >= 0.84 and not (worse >= 0.97 and s["fills"] >= 0.88)
+
+
+ONE_TOILET_M2 = 9.0
+
+
+def _one_to_a_bathroom(toilets, plan: _Plan, mm: float) -> list[dict[str, Any]]:
+    """A small bathroom has one toilet: of two shapes read as one there, the one most like a pan."""
+    sizes: dict[str, int] = {}
+    for t in toilets:
+        t["in"] = next((k for k, (_n, p) in enumerate(plan.rooms) if p.contains(Point(*t["c"]))), None)
+        sizes[t["in"]] = sizes.get(t["in"], 0) + 1
+    small = {k for k, n in sizes.items() if k is not None and n > 1 and plan.rooms[k][1].area * (mm / 1000.0) ** 2 <= ONE_TOILET_M2}
+    best = {k: max((t for t in toilets if t["in"] == k), key=lambda t: t.get("even", 0.0)) for k in small}
+    return [t for t in toilets if t["in"] not in small or t is best[t["in"]]]
+
+
 def _pans_with_cisterns(shapes, plan: _Plan, mm: float) -> list[dict[str, Any]]:
     """A pan with its cistern behind it: a box as wide as the pan, its back to a wall."""
-    lettered = [Point(*q) for text, at in plan.named.items() if len(text) in (1, 2) and text != "WC" for q in at]         # a bin has its letter in it
     pans = [s for s in shapes if 270.0 <= s["short"] <= 480.0 and 330.0 <= s["long"] <= 640.0 and s["fills"] >= 0.68 and s["corners"] >= 6
-            and not any(s["poly"].contains(q) for q in lettered)]
+            and _like_a_pan(s) and not _tagged(s["poly"], plan, mm)]
     boxes = [s for s in shapes if 90.0 <= s["short"] <= 290.0 and 300.0 <= s["long"] <= 560.0 and s["fills"] >= 0.8]
     out = []
     for c in boxes:
@@ -933,7 +974,7 @@ def _pans_with_cisterns(shapes, plan: _Plan, mm: float) -> list[dict[str, Any]]:
                     if 480.0 <= max(b[2] - b[0], b[3] - b[1]) * mm <= 860.0:
                         mid = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0)
                         if all(math.dist(mid, o["c"]) * mm > 500.0 for o in out):
-                            out.append({"side": side, "c": mid, "b": b})
+                            out.append({"side": side, "c": mid, "b": b, "even": round(_evenness(p["poly"])[1], 3)})
     return out
 
 
@@ -1029,7 +1070,7 @@ def drawn_fixtures(drawings: Sequence[Mapping[str, Any]], regions: Sequence[Mapp
     there = unary_union(wet) if wet else None
     loose = [t for t in strokes if not t[2] and math.dist(t[0], t[1]) * mm <= 700.0 and there is not None and there.contains(Point(t[0])) and there.contains(Point(t[1]))]
     pan_shapes = [q for q in [*shapes, *(_shape(f, mm) for pen in (32.0, 46.0) for f in _closed_shapes(loose, mm, pen))] if 280.0 <= q["short"] <= 500.0 and 330.0 <= q["long"] <= 800.0
-                  and 0.68 <= q["fills"] and q["corners"] >= 6 and there is not None and there.contains(q["poly"].centroid)]
+                  and 0.68 <= q["fills"] and q["corners"] >= 6 and there is not None and there.contains(q["poly"].centroid) and not _tagged(q["poly"], plan, mm)]
     counted = drawn_toilets(drawings, regions, mm_per_pt=mm, words=words, page=page)
     for k, at in enumerate(counted.get("points_pdf_pts") or ()):
         here = plan.room_at(*at)
@@ -1043,6 +1084,7 @@ def drawn_fixtures(drawings: Sequence[Mapping[str, Any]], regions: Sequence[Mapp
         square = [q["poly"] for q in (_shape(Polygon([(it[1].x, it[1].y) for it in d["items"]]), mm) for d in drawings if d.get("symbol"))
                   if q["fills"] >= 0.955 and q["long"] <= 1.45 * q["short"] and q["short"] >= 240.0]
         toilets = [t for t in toilets if not any(box(*t["b"]).intersection(q).area > 0.6 * q.area for q in square)]
+    toilets = _one_to_a_bathroom(toilets, plan, mm)
     pans = [t["c"] for t in toilets] + [tuple(q) for q in counted.get("points_pdf_pts") or ()]
     if pictured:
         for d in drawings:                      # a pan whose cistern runs into the wall behind it
@@ -1108,6 +1150,9 @@ def drawn_fixtures(drawings: Sequence[Mapping[str, Any]], regions: Sequence[Mapp
 
     fittings = [("cooktop", b) for b in _cooktops(burners, bowls, plan, mm)]
     fittings += [("cooktop", b) for b in _gridded_tops(burners, bowls, plan, mm) if not any(box(*b).intersects(box(*c)) for _k, c in fittings)]
+    marked = _marked(words, shapes, plan, mm)
+    machines = [box(*(m.get("drawn") or m["b"])) for m in marked]                          # the drum or the tray drawn in a machine is no sink
+    bowls = [s for s in bowls if not any(m.contains(s["poly"].centroid) for m in machines) and not (UNNAMED_RE.search(plan.room_at(*s["poly"].centroid.coords[0])) and _tagged(s["poly"], plan, mm))]
     drainers = [b for b in _drainers(shapes, plan, mm) if not any(box(*b).intersects(box(*c)) for _k, c in fittings)]
     if pictured:
         found = _symbols(drawings, plan, [*taken, *(box(*t["b"]) for t in toilets)], mm)
@@ -1132,7 +1177,6 @@ def drawn_fixtures(drawings: Sequence[Mapping[str, Any]], regions: Sequence[Mapp
             if tops and KITCHEN_RE.search(plan.room_at(x, y)):
                 fittings.append(("top", max(tops, key=lambda b: (b[2] - b[0]) * (b[3] - b[1]))))
     benches: list[dict[str, Any]] = []
-    marked = _marked(words, shapes, plan, mm)
     # no benchtop runs over a fridge, a full-height pantry or an oven tower
     plan.taken = [*taken, *(box(*t["b"]) for t in toilets), *(box(*m["b"]) for m in marked if m["kind"] in TALL)]
     for what, b in fittings:
