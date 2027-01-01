@@ -6,6 +6,7 @@ import {createFinishedCorniceBatch} from "./finishedCorniceBatch";
 import {xrQualityWindow,xrQualityLimit,adaptiveRenderQuality,type XrQualityState} from "./visualRealism";
 import {bakeFloorDaylight} from "./floorDaylightBake";
 import {whiteCeilingPaint,updateCeilingPaintLight} from "./ceilingPaint";
+import {wallsPastRoof} from "./wallsPastRoof.ts";
 import {closingWallMesh} from "./closingWallVisual";
 import {sourceRoomFinishBatches,doorwayFinishes,previewSlabTop,renderSourceRoomFinishes} from "./sourceRoomAppearance";
 import {bakeFloorContactLight,type FloorLightmap} from "./floorContactLightmap";
@@ -1783,10 +1784,13 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       const paint=(part:"fascia"|"bargeboard"|"flashing"|"gutter"|"downpipe",standard:number)=>options.materials[part]?.color??standard;
       // An upper downpipe carries on to the ground, or stops just above a lower roof or floor that juts out under it.
       const ground=.05-lowestFloorDrop(shell.explicitCeilings??[]),foot=(x:number,z:number)=>{const on=surfaceHeightAt(below,x,z);return on===null?ground-y:on+.08-y;};
+      const past=wallsPastRoof(shell.bearingWalls??[],shell.roofSections??[]);
+      for(const piece of past.raised){const m=closingWallMesh(piece,shell.bearingWalls??[],wallTextures);m.position.y=y;m.name="Wall past the roof";parent.add(m);}
       for(const [name,vertices,color] of [
         ["Fascia",roofBoardMeshes(joins,"fascia",options.fasciaM),paint("fascia",0x3e4449)],
         ["Bargeboard",roofBoardMeshes(joins,"bargeboard",options.fasciaM),paint("bargeboard",0x3e4449)],
         ["Edge capping",roofCappingMeshes(joins),paint("flashing",0x3e4449)],
+        ["Wall capping",past.capping,paint("flashing",0x3e4449)],
         ["Gutter",roofGutterMeshes(joins,options.gutterWidthM,options.gutterDepthM),paint("gutter",0x383e43)],
         ["Downpipe",roofDownpipes(joins,shell.bearingWalls??[],options.gutterWidthM,options.gutterDepthM,.09,foot,lowerWalls),paint("downpipe",paint("gutter",0x383e43))],
       ] as const){
