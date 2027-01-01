@@ -4,7 +4,7 @@ import math
 import fitz
 
 from pb_residential_complete_trades import plumbing_labels_at_the_house
-from pb_residential_drawn_toilets import drawn_toilets
+from pb_residential_drawn_toilets import _whole_pan, drawn_toilets
 
 MM = 35.0
 
@@ -102,3 +102,13 @@ def test_a_laundry_tub_in_its_cabinet_is_not_a_toilet():
     wall = line([(200, 49), (260, 49)])
     assert "LDRY" in drawn_toilets([pan(230, 40), wall], here, mm_per_pt=MM)["rooms"], "a wall behind it is no cabinet"
     assert "LDRY" not in drawn_toilets([line([(227, 33), *arc(227, 37, 4, 270, 450, 12), (227, 41)])], here, mm_per_pt=MM)["rooms"], "the D of L'DRY"
+
+
+def test_a_long_pan_that_draws_in_towards_its_cistern_is_a_toilet_and_a_straight_backed_shape_is_not():
+    def long_pan(cx, cy, back):
+        front = [(cx + 5.2 * math.cos(math.radians(a)), cy + 5.2 * math.sin(math.radians(a))) for a in range(170, 371, 10)]
+        return line([(cx - back, cy + 9.5), (cx - 4.6, cy + 5.0), *front, (cx + 4.6, cy + 5.0), (cx + back, cy + 9.5)])
+
+    assert drawn_toilets([long_pan(100, 40, 3.6)], ROOMS[1:], mm_per_pt=MM)["drawn"] == 1
+    points = lambda d: [tuple(i[1]) for i in d["items"]] + [tuple(d["items"][-1][2])]
+    assert _whole_pan(points(long_pan(100, 40, 3.6)), MM) and not _whole_pan(points(long_pan(100, 40, 5.2)), MM)

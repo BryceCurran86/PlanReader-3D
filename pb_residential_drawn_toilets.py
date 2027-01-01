@@ -135,6 +135,33 @@ def _rounded_ends(chain, mm_per_pt: float, waver: float = 0.5) -> list[tuple[flo
     return out
 
 
+PAN_WIDE_MM, PAN_LONG_MM = (330.0, 450.0), (420.0, 580.0)
+PAN_TURN_DEG, PAN_BACK_SHARE = (186.0, 245.0), (0.45, 0.85)
+
+
+def _whole_pan(chain, mm_per_pt: float) -> list[tuple[float, float]]:
+    """The middle of a pan drawn in one line from its cistern round the front and back: the line draws in again towards the cistern, which
+    the end of a bath or the back of a basin does not."""
+    pts = [p for i, p in enumerate(chain) if not i or math.dist(p, chain[i - 1]) > 0.02]
+    if len(pts) < 10:
+        return []
+    ways = [math.atan2(b[1] - a[1], b[0] - a[0]) for a, b in zip(pts, pts[1:])]
+    turns = [math.degrees((b - a + math.pi) % (2 * math.pi) - math.pi) for a, b in zip(ways, ways[1:])]
+    if not PAN_TURN_DEG[0] <= abs(sum(turns)) <= PAN_TURN_DEG[1] or max(abs(t) for t in turns) > 62.0:
+        return []
+    from shapely.geometry import MultiPoint
+
+    box = MultiPoint(pts).minimum_rotated_rectangle
+    if box.geom_type != "Polygon":
+        return []
+    a, b, c = list(box.exterior.coords)[:3]
+    wide, long = sorted((math.dist(a, b) * mm_per_pt, math.dist(b, c) * mm_per_pt))
+    back = math.dist(pts[0], pts[-1]) * mm_per_pt
+    if not (PAN_WIDE_MM[0] <= wide <= PAN_WIDE_MM[1] and PAN_LONG_MM[0] <= long <= PAN_LONG_MM[1] and PAN_BACK_SHARE[0] * wide <= back <= PAN_BACK_SHARE[1] * wide):
+        return []
+    return [(box.centroid.x, box.centroid.y)]
+
+
 BOXED_WITHIN_MM, FAR_SIDE_MM, SIDE_DRAWN = 130.0, 450.0, 0.6
 PAN_IN_A_LAUNDRY_MM = 320.0          # the D of "L'DRY" lettered in lines has a rounded end too, but is smaller
 
@@ -192,7 +219,7 @@ def drawn_toilets(drawings: Sequence[Mapping[str, Any]], regions: Sequence[Mappi
     found: list[dict[str, Any]] = []
     straight = _straight_lines(near) if any(LAUNDRY_RE.search(n) for n, _ in rooms) else []
     for chain in _chains(_segments(near, mm_per_pt)):
-        for x, y in [*_rounded_ends(chain, mm_per_pt), *_rounded_ends(chain, mm_per_pt, WAVER_DEG)]:
+        for x, y in [*_rounded_ends(chain, mm_per_pt), *_rounded_ends(chain, mm_per_pt, WAVER_DEG), *_whole_pan(chain, mm_per_pt)]:
             room = min(((p.area, n) for n, p in rooms if p.contains(Point(x, y))), default=None)
             if room is None or not may_hold_one(room[1]) or any(
                     float(w[0]) - tag <= x <= float(w[2]) + tag and float(w[1]) - tag / 2 <= y <= float(w[3]) + tag / 2 for w in printed) or any(math.dist((x, y), f["at"]) * mm_per_pt <= SAME_PAN_MM for f in found):
