@@ -518,7 +518,7 @@ def apply(app: Any) -> None:
     app.build_no_ai_takeoff_rows = lambda workspace_id: build_no_ai_rows(app, int(workspace_id))
     app.replace_no_ai_takeoff_rows = lambda workspace_id, rows: replace_no_ai_rows(app, int(workspace_id), rows)
 
-    def _v1216_subscription_takeoff_page(workspace, session_api_key="", ai_provider="OpenAI"):
+    def _v1216_subscription_takeoff_page(workspace, session_api_key="", ai_provider="Google Gemini"):
         app.hero(workspace)
         workspace_id = int(workspace["id"])
         mode = app.st.radio(

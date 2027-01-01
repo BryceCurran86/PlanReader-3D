@@ -529,7 +529,7 @@ def apply(app: Any) -> None:
 
     base_model_3d_page = app.model_3d_page
 
-    def _v1211_model_3d_page(workspace, session_api_key="", ai_provider="OpenAI"):
+    def _v1211_model_3d_page(workspace, session_api_key="", ai_provider="Google Gemini"):
         app.hero(workspace)
         tabs = app.st.tabs(["Takeoff Studio", "3D Model", "Reports & Export", "Advanced 3D Tools"])
         with tabs[0]:
