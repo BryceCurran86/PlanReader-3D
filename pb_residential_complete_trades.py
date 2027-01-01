@@ -581,11 +581,14 @@ def wet_room_holds_dry_rooms(region: Mapping[str, Any]) -> bool:
     return region.get("role") != "circulation_candidate" and len(names) > 1 and any(_DRY_ROOM_RE.search(n) for n in names)
 
 
-def _has_no_shower(name: str, fittings: Optional[Mapping[str, Any]]) -> bool:
+BATHROOM_WITHOUT_A_TUB_M2 = 3.0          # a toilet's own room is smaller; this much bathroom with neither bath nor shower read has one that was missed
+
+
+def _has_no_shower(name: str, fittings: Optional[Mapping[str, Any]], area_m2: float = 0.0) -> bool:
     """On a plan that draws its showers: a room whose other fittings are drawn and no shower, or one that is only a hall or a toilet. A bath alone may have one over it."""
     if re.search(r"\b(?:HALL|TOILET)\b", name, re.IGNORECASE):
         return True
-    return bool(fittings and not fittings["baths"] and (fittings["toilets"] or fittings["benches"]))
+    return bool(fittings and not fittings["baths"] and (fittings["toilets"] or fittings["benches"]) and not (area_m2 and area_m2 >= BATHROOM_WITHOUT_A_TUB_M2))
 
 
 def compute_ncc_waterproofing_takeoff(
@@ -610,6 +613,14 @@ def compute_ncc_waterproofing_takeoff(
 
     on_plan = {str(r["region_id"]): sum(s["membrane_m2"] for s in r["showers"]) for r in (fitted or {}).get("rooms") or () if r["showers"]}
     seen_in = {str(r["region_id"]): r for r in (fitted or {}).get("rooms") or ()}
+    named_bath = re.compile(r"\b(?:BATH|BATHROOM|ENS\.?|ENSUITE)\b", re.IGNORECASE)
+    stalls = [q for q in (_polygon_from_region(r) for r in regions if str(r.get("region_id")) in on_plan and not named_bath.search(str(r.get("display_name") or ""))) if q is not None]
+
+    def shower_next_door(rid: str, poly: Any) -> bool:
+        """The shower traced as a small space of its own beside the bathroom, with the bathroom's other fittings in the bathroom."""
+        here = seen_in.get(rid) or {}
+        return bool(here.get("toilets") or here.get("benches")) and any(q.area * area_factor <= 3.0 and q.distance(poly) * float(mm_per_pt) <= 200.0 for q in stalls)
+
     floor_membrane_m2 = 0.0
     shower_wall_membrane_m2 = 0.0
     upturn_perimeter_lm = 0.0
@@ -640,7 +651,7 @@ def compute_ncc_waterproofing_takeoff(
         floor_membrane_m2 += area_m2
         upturn_perimeter_lm += perim_m
         # NCC 2022 shower enclosure walls: 1.8m height along 2 walls of standard shower (~2.4m perimeter = 4.32 m² per bath/ensuite)
-        shower_m2 = round(on_plan[rid], 3) if rid in on_plan else round(2.4 * 1.8, 3) if is_bath_ens and not (on_plan and _has_no_shower(dn, seen_in.get(rid))) else 0.0
+        shower_m2 = round(on_plan[rid], 3) if rid in on_plan else round(2.4 * 1.8, 3) if is_bath_ens and not (on_plan and (_has_no_shower(dn, seen_in.get(rid), area_m2) or shower_next_door(rid, poly))) else 0.0
         shower_wall_membrane_m2 += shower_m2
         wet_rooms_detail.append({
             "region_id": rid,

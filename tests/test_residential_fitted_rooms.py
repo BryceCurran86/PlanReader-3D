@@ -37,6 +37,22 @@ def test_an_allowance_stays_for_a_bathroom_whose_shower_is_not_drawn_but_not_for
     assert "allowance" in wet["shower_wall_basis"]
 
 
+def test_a_bathroom_with_a_toilet_and_neither_bath_nor_shower_read_keeps_its_allowance_and_a_small_toilet_room_does_not():
+    small = room("ENS WC", "w", 600, 0, 700, 150)
+    got = fitted_rooms([fitting("shower", 0, 0, 90, 120), fitting("toilet", 450, 10, 490, 80), fitting("toilet", 620, 10, 660, 80)], [BATH, ENS, small], [], MM)
+    wet = compute_ncc_waterproofing_takeoff([BATH, ENS, small], [], mm_per_pt=MM, fitted=got)
+    assert {r["display_name"]: r["shower_wall_membrane_m2"] for r in wet["rooms"]} == {"BATH": 3.78, "ENS": 4.32, "ENS WC": 0.0}
+    assert "allowance" in wet["shower_wall_basis"]
+
+
+def test_a_shower_traced_as_its_own_small_space_is_the_bathrooms_beside_it():
+    stall = room("ROOM (no name on plan)", "s", 400, 310, 500, 420)
+    got = fitted_rooms([fitting("shower", 400, 310, 500, 420), fitting("toilet", 450, 10, 490, 80)], [ENS, stall], [], MM)
+    wet = compute_ncc_waterproofing_takeoff([ENS, stall], [], mm_per_pt=MM, fitted=got)
+    by = {r["display_name"]: r["shower_wall_membrane_m2"] for r in wet["rooms"]}
+    assert by["ENS"] == 0.0 and by["ROOM (no name on plan)"] > 0
+
+
 def test_benches_are_measured_and_the_window_is_left_out_of_the_splashback():
     kitchen = room("KITCHEN", "k", 0, 0, 500, 500)
     found = [fitting("kitchen_bench", 0, 0, 400, 60, wall_side="north"), fitting("kitchen_island", 100, 200, 340, 290), fitting("kitchen_sink", 150, 210, 200, 250),

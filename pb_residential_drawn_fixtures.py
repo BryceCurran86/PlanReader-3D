@@ -1011,6 +1011,26 @@ def _apart_by_size(fits) -> list[tuple[float, float, float, float]]:
     return [s["b"] for s in kept]
 
 
+def _wide_gapped(slant) -> list[tuple[Any, Any, bool]]:
+    """A tray's falls drawn as a tick at the corner and a tick at the waste, with a gap as long as either between them: the whole line from corner to waste."""
+    at = STRtree([Point(p) for s in slant for p in s[:2]])
+    out = []
+    for a, b, lean in slant:
+        long = math.dist(a, b)
+        for p, q in ((a, b), (b, a)):           # on past q
+            step = ((q[0] - p[0]), (q[1] - p[1]))
+            for gap in (0.7, 1.05, 1.4):
+                start = (q[0] + gap * step[0], q[1] + gap * step[1])
+                stop = (start[0] + step[0], start[1] + step[1])
+                for i in at.query(Point(start).buffer(0.2 * long)):
+                    c, d, other = slant[int(i) // 2]
+                    near, far = (c, d) if int(i) % 2 == 0 else (d, c)
+                    if (other == lean and math.dist(near, start) <= 0.2 * long and abs(math.dist(near, far) - long) <= 0.15 * long and math.dist(far, stop) <= 0.25 * long
+                            and LineString([p, far]).distance(Point(q)) <= 0.05 * long):
+                        out.append((p, far, lean))
+    return out
+
+
 def _showers(strokes, plan: _Plan, mm: float) -> list[tuple[float, float, float, float]]:
     """Trays: a rectangle, walled or drawn on three sides, with slanting lines from at least two of its corners that lean different ways."""
     slant = []
@@ -1024,6 +1044,7 @@ def _showers(strokes, plan: _Plan, mm: float) -> list[tuple[float, float, float,
     out = []
     if not slant or len(slant) > 4000:
         return out
+    slant += _wide_gapped(slant)
     reach = STRtree([Point(p) for s in slant for p in s[:2]])
     ends = [(p, s[2]) for s in slant for p in s[:2]]
     starts = [p for p, _lean in ends]

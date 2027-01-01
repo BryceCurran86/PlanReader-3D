@@ -180,3 +180,13 @@ def test_a_wide_island_with_the_square_of_its_sink_in_it():
     got = {f["kind"]: f for f in read(wide, [room("KITCHEN", 0, 0, 5000, 5000)], (5000, 5000), [_said(2500, 1300)])}
     assert {"kitchen_bench", "kitchen_island", "kitchen_sink"} <= set(got)
     assert round(got["kitchen_island"]["depth_m"], 1) == 1.4 and got["kitchen_sink"]["host_kind"] == "kitchen_island"
+
+
+def test_a_shower_whose_falls_are_a_tick_at_each_corner_and_a_cross_at_the_waste():
+    x, y, size, tick = 0, 2000, 1000, 150
+    falls = [line(p, q) for cx, cy, sx, sy in ((x, y, 1, 1), (x + size, y, -1, 1), (x + size, y + size, -1, -1), (x, y + size, 1, -1))
+             for p, q in (((cx, cy), (cx + sx * tick, cy + sy * tick)), ((cx + sx * 350, cy + sy * 350), (x + size / 2, y + size / 2)))]
+    drawn = [rect(x, y, x + size, y + size), *falls, rect(1500, 2400, 3000, 3000), rounded(1560, 2460, 2940, 2940, 150)]
+    drawn += [rect(x0, 100, x0 + 60, 160) for x0 in range(300, 2700, 200)]           # twelve tiles
+    got = [f["kind"] for f in read(drawn, [room("BATH", 0, 0, 3000, 3000)], (3000, 3000))]
+    assert got.count("shower") == 1
