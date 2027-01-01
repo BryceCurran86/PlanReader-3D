@@ -39,6 +39,7 @@ import {
 import { QUALITY_PRESETS, detectRecommendedQualityTier, type QualityTier } from "./vrPerfEngine";
 import { buildDimensionedFloorPlanSvg } from "./floorPlanSvgExporter";
 import { MissingPagesPanel } from "./MissingPagesPanel";
+import {inWords,planShare} from "./planShare.ts";
 import { LightsPanel } from "./LightsPanel";
 import {ArchitecturalPlan} from "./ArchitecturalPlanPanel";
 import {SLAB_KINDS,SLAB_FINISHES,SLAB_SHAPES,SLAB_SHAPE_LABELS,slabArea,slabVolume,slabCorners,slabFromCorners,editSlabCorner,addIndependentSlab} from "./independentSlabs";
@@ -201,6 +202,7 @@ export function App() {
   const [lastToolbox,setLastToolbox]=useState<ToolboxId>("walls");
   // Other parts of the app open a panel; the toolbox shown always agrees with it.
   const toolbox:ToolboxId=panel==="items"?"items":panel==="review"?"check":panel==="plan"?"file":panel==="settings"?(lastToolbox==="framing"?"framing":"view"):["items","check","file","framing","view"].includes(lastToolbox)?"walls":lastToolbox;
+  const share=planShare((manifest as {readFromPlan?:unknown}|null)?.readFromPlan);
   const inBox=(...ids:ToolboxId[])=>({"data-group":ids.join(" "),hidden:!ids.includes(toolbox)});
   const [findOpen,setFindOpen]=useState(false);
   const [headView,setHeadView]=useState(true);
@@ -2740,6 +2742,7 @@ export function App() {
               <div><span>Needs review</span><strong>{reviewCount}</strong></div>
               {authenticatedSource && <div><span>Source SHA</span><code title={manifest.scope.sourceSha256}>{manifest.scope.sourceSha256.slice(0, 14)}…</code></div>}
             </div> : <p className="muted">Open a workspace from PlanReader or inspect a scene saved as JSON.</p>}
+            {share && <details className="plan-share"><summary>{share.plan}% of this house came from the plan</summary><dl>{share.parts.map(p => <div key={p.part}><dt>{p.part}</dt><dd>{inWords(p)}</dd></div>)}</dl><p className="muted">All up: {inWords(share)}.</p></details>}
             {manifest && !isDemo && <button type="button" onClick={() => void openSyntheticDemo()}>Open example</button>}
             {manifest && <button type="button" onClick={() => startBlankBlock()}>New blank block (from scratch)</button>}
             {manifest&&!isStarter&&<button type="button" onClick={()=>finishLoad(startLoad(),starterManifest(),"starter")}>New starter house</button>}

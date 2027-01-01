@@ -593,3 +593,4 @@ kbd { font: 700 11px/1 ui-monospace, Consolas, monospace; padding: 3px 5px; bord
 .length-input-metric{position:absolute!important;inset:auto auto 0 0;width:1px!important;height:1px!important;padding:0!important;border:0!important;opacity:0;pointer-events:none}
 .length-input input[type="text"]{width:7rem;background:#202f38;border:1px solid #4c6772;color:#e3edf0;border-radius:5px;padding:4px 6px}
 .length-input input[aria-invalid]{border-color:#f0a35e}
+.plan-share summary { font-weight: 600; cursor: pointer; } .plan-share dl { margin: 6px 0; } .plan-share dl div { padding: 4px 0; border-bottom: 1px solid #24404d; } .plan-share dt { font-weight: 600; } .plan-share dd { margin: 0; }
