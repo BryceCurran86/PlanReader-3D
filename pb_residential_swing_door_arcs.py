@@ -511,6 +511,7 @@ DOOR_GAP_TOLERANCE_MM = 150.0
 FAR_FACE_SHARE = 0.25
 SWING_ONLY_GAPS = ("beside_cross_wall", "between_drawn_jambs")
 SIDELIGHT_GLAZED_SHARE = 0.8
+SMALL_LEAF_SHARE = 0.2          # of a pair's whole width: 300 beside 1,200
 HUNG_OFF_THE_WALL_MM = 90.0      # a door symbol drawn with its hinge standing clear of the wall's face
 
 
@@ -617,6 +618,26 @@ def each_drawn_once(arcs: Sequence[SwingArc], mm_per_pt: float) -> list[SwingArc
     return out
 
 
+SAME_HINGE_MM, SAME_LEAF_SHARE = 100.0, 0.15
+
+
+def _one_symbol_one_door(groups, gaps, mm_per_pt: float):
+    """A leaf drawn with its thickness has two curves about one hinge: both edges of one door, so the one that fits the gap speaks for it."""
+    singles: dict[int, list[int]] = {}
+    for n, (kind, _members, g) in enumerate(groups):
+        singles.setdefault(g, []).append(n if kind == "swing" else -1)
+    drop: set[int] = set()
+    for g, rows in singles.items():
+        if len(rows) < 2 or -1 in rows:
+            continue
+        (a, end), *rest = [groups[n][1][0] for n in rows]
+        if all(math.dist(a.centre, b.centre) * mm_per_pt <= SAME_HINGE_MM and math.dist(end, e) * mm_per_pt <= 2 * SAME_HINGE_MM
+               and abs(a.radius_pt - b.radius_pt) <= SAME_LEAF_SHARE * a.radius_pt for b, e in rest):
+            best = min(rows, key=lambda n: abs(groups[n][1][0][0].radius_pt * mm_per_pt - float(gaps[g]["gap_width_mm"])))
+            drop.update(n for n in rows if n != best)
+    return [x for n, x in enumerate(groups) if n not in drop]
+
+
 def detect_swing_doors(
     drawings: Sequence[Mapping[str, Any]],
     *,
@@ -650,7 +671,7 @@ def detect_swing_doors(
 
     used_arcs: set[int] = set()
     groups: list[tuple[str, list, int]] = []
-    # 1. Pairs: equal arcs whose free ends meet half-way, hinge line in a gap.
+    # 1. Pairs: two arcs whose free ends meet between their hinges, hinge line in a gap.
     for i, a in enumerate(arcs):
         if i in used_arcs:
             continue
@@ -658,13 +679,16 @@ def detect_swing_doors(
             if j in used_arcs:
                 continue
             b = arcs[j]
-            if abs(a.radius_pt - b.radius_pt) > 0.1 * a.radius_pt:
+            both, small = a.radius_pt + b.radius_pt, min(a.radius_pt, b.radius_pt)
+            if small < SMALL_LEAF_SHARE * both:
                 continue
             span = math.dist(a.centre, b.centre)
-            if not 1.8 * a.radius_pt <= span <= 2.2 * a.radius_pt:
+            if not 0.9 * both <= span <= 1.1 * both:
                 continue
-            mid = ((a.centre[0] + b.centre[0]) / 2, (a.centre[1] + b.centre[1]) / 2)
-            tol = max(1.0, 0.1 * a.radius_pt)
+            # a wide leaf and a narrow one meet where their widths say, not half-way
+            t = a.radius_pt / both
+            mid = tuple(a.centre[n] + t * (b.centre[n] - a.centre[n]) for n in (0, 1))
+            tol = max(1.0, 0.1 * small)
             ea = min((a.start, a.end), key=lambda e: math.dist(e, mid))
             eb = min((b.start, b.end), key=lambda e: math.dist(e, mid))
             if math.dist(ea, mid) > tol or math.dist(eb, mid) > tol:
@@ -701,6 +725,7 @@ def detect_swing_doors(
             abstained.append({"centre_pdf_pts": [round(v, 3) for v in a.centre],
                               "reason": "no_unique_wall_gap_for_closed_leaf" if not (m_start or m_end) else "closed_direction_ambiguous"})
     # One door per gap: a gap claimed twice abstains both claims.
+    groups = _one_symbol_one_door(groups, gaps, mm_per_pt)
     claims: dict[int, int] = {}
     for _, _, g in groups:
         claims[g] = claims.get(g, 0) + 1
