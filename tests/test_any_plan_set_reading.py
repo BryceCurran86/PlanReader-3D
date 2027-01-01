@@ -716,3 +716,13 @@ def test_a_bare_code_against_each_window_gives_its_height():
 
 def test_bare_figures_that_are_not_the_windows_widths_say_nothing():
     assert _bare(("1215", "3282", "4217")) == {}                # two are dimensions, and one alone is not enough
+
+
+def test_a_lone_gate_past_the_house_does_not_hold_the_schedule():
+    from pb_residential_takeoff_schedule import build_takeoff_schedule
+    wall = {"status": "CANDIDATE", "outer_ring_pdf_pts": [[0, 0], [200, 0], [200, 200], [0, 200], [0, 0]], "perimeter_m": 28.2, "footprint_area_m2": 49.8}
+    bare = {"opening_id": "gap-opening-001", "opening_category": "door", "takeoff_width_mm": 820.0, "opening_height_mm": 2040.0, "bounds_pdf_pts": [500, 10, 504, 33]}
+    def held(detector):
+        rows = build_takeoff_schedule({"measurements": {"mm_per_pt": 35.278}, "complete_trades": {"slab_and_siteworks": {"total_slab_area_m2": 49.8}}, "openings": [bare]}, outer_wall=wall, openings=[{**bare, "detector": detector}])["rows"]
+        return any("leaves out part of the building" in (r.get("note") or "") for r in rows)
+    assert held("printed_size") and not held("swing_between_solid_wall_ends")

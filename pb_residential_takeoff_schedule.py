@@ -733,6 +733,7 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
             checks.append(_check("External walls less openings give the net area", net, [gross, -(_num(cut) or 0.0)], "m²"))
 
     # Doors and windows: one row for each kind, never a count and its parts in the same trade.
+    gates = {str(o.get("opening_id")): o["detector"] for o in openings or () if o.get("detector") == "swing_between_solid_wall_ends"}
     openings = [o for o in takeoff.get("openings") or ()]
     if openings:
         kinds: dict[str, int] = {}
@@ -1042,7 +1043,8 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
                     r["kind"] == "total" and r["key"] in ("inner_wall", "skirting", "cornice") or r["of"] == "cornice"):
                 r["status"] = REVIEW                               # it runs round the same rooms, so it is short wherever the floor is
                 r["note"] = f"Outer wall not traced here, so rooms missed could not be checked. {r['note']}".strip()
-    if beyond := house_outside_the_wall(outer_wall, regions, openings, m.get("mm_per_pt")):
+    if beyond := house_outside_the_wall(
+            outer_wall, regions, [{**o, "detector": gates[str(o.get("opening_id"))]} if str(o.get("opening_id")) in gates else o for o in openings], m.get("mm_per_pt")):
         for r in t.rows:
             # a named room out there is in the totals that add the rooms up; only what the outer wall gives is short
             if r["section"] in ("Floors", "Ceilings", "Internal walls", "Skirting, architraves and cornice", "Wet areas") and not beyond[-1].endswith(("opening", "openings")):
