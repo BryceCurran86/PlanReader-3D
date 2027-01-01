@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from fractions import Fraction
@@ -36,6 +36,8 @@ _METRIC_BESIDE_RE = re.compile(r"\s*[\[(]\s*(\d{2,5})(?:\s*mm)?\s*[\])]", re.IGN
 _SLOPE_RE = re.compile(rf"(?<![\d./:'-])(\d{{1,2}}(?:\.\d)?(?: ?{_FRACTION})?)\s*\"?\s*(?:/|:|\bIN\b)\s*12(?:\s*\"|(?![\d./:'-]))", re.IGNORECASE)
 _SQUARE_FEET_RE = re.compile(r"(?<![\d.,])(\d{1,3}(?:,\d{3})+|\d{1,6})(\.\d{1,2})?\s*(?:SQ\.?\s*F(?:EE)?T\.?|S\.F\.|SQ\.?\s*FT|SF|FT\u00b2|FT2)(?![A-Z])", re.IGNORECASE)
 _DECIMAL_FEET_RE = re.compile(r"(?<![\d.,])(\d{1,3}(?:\.\d{1,3})?)\s*(?:FT\.?|FEET)(?![A-Z\u00b2\d])|(?<![\d.,])(\d{1,3}\.\d{1,3})'(?!['\d])", re.IGNORECASE)
+_FEET_LEFT_OPEN_RE = re.compile(r"(\d{1,3}) ?' ?-? ?(\d{1,4})")          # feet and inches with no inch mark after them
+_UNDER_RE = re.compile(r"(2|4|8|16) ?\"")
 _A_NAME_RE = re.compile(r"[A-Za-z][A-Za-z .,:&/()'-]{1,30}")         # words with no number in them
 MM2_PER_SQUARE_FOOT = 304.8 * 304.8
 # 3068 is a door 3'-0" wide and 6'-8" high; 2040 DH a window 2'-0" by 4'-0"
@@ -73,7 +75,7 @@ def scale_ratio(text: str) -> Optional[int]:
 
 
 def _is_a_callout(text: str) -> bool:
-    return bool(re.fullmatch(r"\W*(?:\(\d\)\s*)?" + _CALLOUT_RE.pattern + r"\W*", plain(text).strip(), re.IGNORECASE))
+    return bool(re.fullmatch(r"[^\w\[]*(?:\(\d\)\s*)?" + _CALLOUT_RE.pattern + r"\W*", plain(text).strip(), re.IGNORECASE))
 
 
 def in_millimetres(text: str, *, callouts: bool = True) -> str:
@@ -123,16 +125,83 @@ def in_millimetres(text: str, *, callouts: bool = True) -> str:
     return "".join([*out, said[at:]])
 
 
+def _raised(line: Mapping[str, Any]) -> int:
+    """How many characters at the end of a line stand higher than those it starts with: the top number of a fraction."""
+    chars = [c for span in line["spans"] for c in span["chars"]]
+    while chars and chars[-1]["c"].isspace():
+        chars.pop()
+    if len(chars) < 2:
+        return 0
+    dx, dy = line["dir"]
+    size = max(span["size"] for span in line["spans"])
+
+    def up(c: Mapping[str, Any]) -> float:          # how far above the first character's baseline, whichever way the line reads
+        return (c["origin"][0] - chars[0]["origin"][0]) * dy - (c["origin"][1] - chars[0]["origin"][1]) * dx
+
+    n = 0
+    while n < len(chars) - 1 and chars[-1 - n]["c"].isdigit() and up(chars[-1 - n]) > 0.15 * size:
+        n += 1
+    return n
+
+
+def _fraction_split(inch_digits: str, raised: int, below: int) -> Optional[tuple[int, int]]:
+    """"71" over 2 is 7 1/2. Where the height of the digits does not say, only when there is one way to read it."""
+    def fits(a: str, b: str) -> bool:
+        return bool(a and b) and int(a) < 12 and a == str(int(a)) and b == str(int(b)) and int(b) % 2 == 1 and int(b) < below
+
+    cuts = [len(inch_digits) - raised] if raised else list(range(1, len(inch_digits)))
+    ways = [(int(inch_digits[:k]), int(inch_digits[k:])) for k in cuts if fits(inch_digits[:k], inch_digits[k:])]
+    return ways[0] if len(ways) == 1 else None
+
+
+def _with_stacked_fractions(lines: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Drawing programs set 8'-7 1/2" with its fraction stacked, and it is kept in the file in pieces: 8'-71 and 2", or 8'-7 and 1 and 2"."""
+    def near(a: Mapping[str, Any], b: Mapping[str, Any]) -> bool:
+        (x0, y0, x1, y1), (u0, v0, u1, v1), reach = a["bbox"], b["bbox"], 0.5 * a["size"]
+        return abs(a["dir"][0] - b["dir"][0]) < 0.01 and u0 <= x1 + reach and u1 >= x0 - reach and v0 <= y1 + reach and v1 >= y0 - reach
+
+    out, n = [], 0
+    while n < len(lines):
+        line, taken = lines[n], 1
+        start = _FEET_LEFT_OPEN_RE.fullmatch(plain(line["text"]).strip())
+        rest = [plain(x["text"]).strip() for x in lines[n + 1:n + 3]]
+        found: Optional[tuple[int, int, int]] = None
+        if start and rest and (m := _UNDER_RE.fullmatch(rest[0])) and near(line, lines[n + 1]):
+            if split := _fraction_split(start.group(2), line["raised"], int(m.group(1))):
+                found, taken = (*split, int(m.group(1))), 2
+        elif start and len(rest) == 2 and rest[0].isdigit() and int(start.group(2)) < 12 and (m := _UNDER_RE.fullmatch(rest[1])) and near(line, lines[n + 1]) and near(line, lines[n + 2]):
+            if int(rest[0]) % 2 and int(rest[0]) < int(m.group(1)):
+                found, taken = (int(start.group(2)), int(rest[0]), int(m.group(1))), 3
+        if start and found:
+            boxes = [x["bbox"] for x in lines[n:n + taken]]
+            line = {**line, "text": f"{start.group(1)}'-{found[0]} {found[1]}/{found[2]}\"",
+                    "bbox": (min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes))}
+        out.append(line)
+        n += taken
+    return out
+
+
 def _lines(page: Any) -> list[dict[str, Any]]:
     """Each run of lettering with its words, its place, its height and which way it reads."""
     import fitz
 
     out = []
-    for block in page.get_text("dict", flags=fitz.TEXTFLAGS_DICT & ~fitz.TEXT_PRESERVE_IMAGES).get("blocks", ()):
+    for block in page.get_text("rawdict", flags=fitz.TEXTFLAGS_DICT & ~fitz.TEXT_PRESERVE_IMAGES).get("blocks", ()):
         for line in block.get("lines", ()):
-            text = "".join(s["text"] for s in line["spans"])
+            text = "".join(c["c"] for s in line["spans"] for c in s["chars"])
             if text.strip():
-                out.append({"text": text, "bbox": tuple(line["bbox"]), "dir": tuple(line["dir"]), "size": max(s["size"] for s in line["spans"])})
+                out.append({"text": text, "bbox": tuple(line["bbox"]), "dir": tuple(line["dir"]), "size": max(s["size"] for s in line["spans"]),
+                            "raised": _raised(line) if "'" in text or "\u2019" in text or "\u2032" in text else 0})
+    return _with_stacked_fractions(out)
+
+
+def _metric_printed_below(lines: list[dict[str, Any]]) -> dict[int, str]:
+    """On a sheet in both, [2640] under 8'-8" is that size in millimetres: the size takes it and the bracket goes."""
+    out: dict[int, str] = {}
+    for size, below in zip(lines, lines[1:]):
+        mm, m = length_mm(size["text"]), _METRIC_BESIDE_RE.fullmatch(plain(below["text"]))
+        if mm is not None and m and abs(float(m.group(1)) - mm) <= max(7.0, 0.01 * mm):
+            out[id(size)], out[id(below)] = m.group(1), ""
     return out
 
 
@@ -180,7 +249,8 @@ def _rewrite(page: Any, lines: list[dict[str, Any]], again: list[tuple[dict[str,
         page.add_redact_annot(fitz.Rect(x0 + in_x, y0 + in_y, x1 - in_x, y1 - in_y), fill=False, cross_out=False)
     page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE, graphics=fitz.PDF_REDACT_LINE_ART_NONE)
     for line in moved:
-        _write(page, line, new[id(line)])
+        if new[id(line)]:
+            _write(page, line, new[id(line)])
 
 
 def sheets_in_millimetres(payload: bytes, country: Optional[str] = None) -> tuple[bytes, dict[int, dict[str, Any]]]:
@@ -206,6 +276,8 @@ def sheets_in_millimetres(payload: bytes, country: Optional[str] = None) -> tupl
             callouts = page.number in in_feet and sum(_is_a_callout(line["text"]) for line in lines) >= FEWEST_CALLOUTS
             again = [(line, new) for line in lines if (new := names.get(id(line)) or (
                 plain(line["text"]) if metric else in_millimetres(line["text"], callouts=callouts))) != plain(line["text"])]
+            if page.number in in_feet and (both := _metric_printed_below(lines)):
+                again = [(line, new) for line, new in again if id(line) not in both] + [(line, both[id(line)]) for line in lines if id(line) in both]
             if not again:
                 continue
             _rewrite(page, lines, again)
