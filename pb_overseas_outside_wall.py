@@ -321,7 +321,7 @@ def outside_wall_overseas(envelope: Mapping[str, Any], drawings: Sequence[Mappin
                  and sum(not old.contains(Point(n)) for n in unread) <= _missed)
         # one that is sound gives way only to the rest of its own wall, or to a corner of the house it had cut out
         rest_of_the_wall = more.area * mm_per_pt ** 2 >= 2e5 and more.buffer(-(BLADE_MM / 2 + 20) / mm_per_pt, join_style=2).is_empty
-        corner = more.area >= 0.01 * old.area and sum(g.length for g in parts) < 0.99 * sum(g.length for w in was for g in _polygons(w))
+        corner = more.area >= 0.003 * old.area and sum(g.length for g in parts) < 0.99 * sum(g.length for w in was for g in _polygons(w))
         if sound and not rest_of_the_wall and not corner:
             return envelope
     s, (x0, y0, x1, y1) = mm_per_pt / 1000.0, parts[0].bounds
