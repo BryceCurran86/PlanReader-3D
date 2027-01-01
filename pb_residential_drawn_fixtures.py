@@ -6,6 +6,7 @@ where the plan draws nothing."""
 from __future__ import annotations
 
 import math
+from functools import lru_cache
 import re
 from typing import Any, Mapping, Optional, Sequence
 
@@ -173,7 +174,20 @@ def _shape(face: Polygon, mm: float) -> dict[str, Any]:
 
 
 def _closed_shapes(strokes, mm: float, pen_mm: float = 7.0) -> list[Polygon]:
-    """Every outline the solid strokes close, a gap of a pen's width in it or not."""
+    """Every outline the solid strokes close, a gap of a pen's width in it or not. The same strokes asked for again are not read again."""
+    return list(_outlines_closed(tuple((tuple(a), tuple(b), dashed) for a, b, dashed in strokes), mm, pen_mm))
+
+
+def _apart_by(a: Polygon, b: Polygon) -> float:
+    """The area in one of two outlines and not the other. One that crosses itself by a hair is cleaned first."""
+    try:
+        return a.symmetric_difference(b).area
+    except shapely.errors.GEOSException:
+        return a.buffer(0).symmetric_difference(b.buffer(0)).area
+
+
+@lru_cache(maxsize=4)
+def _outlines_closed(strokes, mm: float, pen_mm: float) -> tuple[Polygon, ...]:
     from pb_residential_drawn_toilets import _chains
 
     pen = pen_mm / mm
@@ -190,9 +204,9 @@ def _closed_shapes(strokes, mm: float, pen_mm: float = 7.0) -> list[Polygon]:
     loops = [Polygon(c) for c in _chains([(a, b) for a, b, dashed in strokes if not dashed and math.dist(a, b) * mm <= 2300.0]) if len(c) >= 5 and math.dist(c[0], c[-1]) * mm <= 25.0]
     for f in [*polygonize(unary_union(lines)), *(q for q in loops if q.is_valid)]:
         if 60.0 <= f.exterior.length * mm and f.area * mm * mm <= 3.2e6 and not (
-                have is not None and any(out[int(i)].symmetric_difference(Polygon(f.exterior)).area < 0.12 * f.area for i in have.query(f.centroid.buffer(1e-3)))):
+                have is not None and any(_apart_by(out[int(i)], Polygon(f.exterior)) < 0.12 * f.area for i in have.query(f.centroid.buffer(1e-3)))):
             out.append(f)
-    return out
+    return tuple(out)
 
 
 def _merge(boxes: list[tuple[float, float, float, float]], reach: float) -> list[tuple[float, float, float, float]]:
@@ -1583,8 +1597,11 @@ def drawn_fixtures(drawings: Sequence[Mapping[str, Any]], regions: Sequence[Mapp
         whole = unary_union([box(*b).buffer(60.0 / mm) for _k, b in found]) if found else Polygon()
         fittings = [*found, *((k, b) for k, b in fittings if not whole.intersects(box(*b)))]
         bowls = [s for s in bowls if not whole.contains(s["poly"].centroid)]
+    # the rings of a basin's tap and wastes may look like four burners: nothing cooks in a bathroom, so there the basin stands
+    cooks = [c for k, c in fittings if not (k == "cooktop" and WET_RE.search(plan.room_at((c[0] + c[2]) / 2.0, (c[1] + c[3]) / 2.0)))]
     basins = _merge([*drainers] + [s["b"] for s in bowls if not any(t.contains(s["poly"].centroid) for t in taken)
-                     and not any(box(*c).buffer(40.0 / mm).contains(s["poly"].centroid) for _k, c in fittings)], 70.0 / mm)
+                     and not any(box(*c).buffer(40.0 / mm).contains(s["poly"].centroid) for c in (cooks if WET_RE.search(plan.room_at(*s["poly"].centroid.coords[0])) else
+                                                                                                 [c for _k, c in fittings]))], 70.0 / mm)
     fittings += [("bowl", b) for b in basins]
     # an island or a bench whose cooktop is only named
     at_words = [((float(w[0]) + float(w[2])) / 2.0, (float(w[1]) + float(w[3])) / 2.0, str(w[4]).strip(" .,:()").upper()) for w in words or ()]

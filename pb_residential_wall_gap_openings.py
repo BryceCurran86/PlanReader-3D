@@ -1283,6 +1283,7 @@ def windows_cut_into_solid_walls(drawings, *, mm_per_pt: float, taken=()) -> lis
 
     The dark fill runs on behind the window, so there is no gap in it to find. The strip must lie in the wall, the wall must
     run on past both its ends, and at least two lines must run the length of the strip, with a line across it at an end.
+    A strip painted over the wall's whole depth is a window too when its glass is a line down the middle of it.
     """
     if not mm_per_pt or mm_per_pt <= 0:
         return []
@@ -1327,6 +1328,20 @@ def windows_cut_into_solid_walls(drawings, *, mm_per_pt: float, taken=()) -> lis
                 "evidence_basis": "white_strip_with_frame_lines_cut_into_a_solid_wall",
             })
             break
+        else:
+            same = [(w_lo, w_hi) for w, w_axis, w_lo, w_hi, c0, c1 in walls if w < i and w_axis == axis and abs(c0 - b0) <= 0.8 and abs(c1 - b1) <= 0.8]
+            runs_on = any(p <= lo - 45.0 / mm and q >= lo for p, q in same) and any(q >= hi + 45.0 / mm and p <= hi for p, q in same)
+            third = (b1 - b0) / 3.0
+            glass = any(ax == axis and b0 + third <= level <= b1 - third and p <= lo + 0.5 and q >= hi - 0.5 and q - p <= (hi - lo) + 1.5
+                        for _t, ax, level, p, q, _i in lines)
+            box = (lo, b0, hi, b1) if axis == 0 else (b0, lo, b1, hi)
+            if drawings[i].get("color") is not None and runs_on and glass and not any(_boxes_meet(box, t) for t in [*taken, *(o["bounds_pdf_pts"] for o in out)]):
+                out.append({
+                    "axis": "horizontal" if axis == 0 else "vertical", "bounds_pdf_pts": [round(v, 3) for v in box],
+                    "gap_width_mm": round((hi - lo) * mm, 1), "wall_thickness_mm": round((b1 - b0) * mm, 1),
+                    "glazing_line_count": 1, "inner_line_intervals_pdf_pts": [], "gap_kind": "glazed",
+                    "evidence_basis": "white_strip_over_a_solid_wall_with_its_glass_down_the_middle",
+                })
     return out
 
 

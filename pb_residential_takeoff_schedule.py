@@ -55,6 +55,13 @@ class _Rows:
 def _lines_that_need_room_names(t: "_Rows", regions: Sequence[Mapping[str, Any]] | None, mm_per_pt: Any) -> None:
     """A room with no name may be tiled, or a kitchen: the lines that turn on it are kept on the list, for review, and never left out."""
     rooms = [r for r in regions or () if r.get("role") == "named_region" and str(r.get("name_basis") or "") == "a_door_opens_into_it"]
+    dry = [r for r in regions or () if r.get("role") == "named_region" and str(r.get("name_basis") or "") == "no_fittings_drawn_in_it"]
+    if dry and not rooms:
+        taken = (f"{len(dry)} room{'s' if len(dry) > 1 else ''} ({sum(_num(r.get('area_m2')) or 0.0 for r in dry):.1f} m²) with no name on the plan and no toilet, shower, bath or bench "
+                 f"drawn in {'them are' if len(dry) > 1 else 'it is'} taken as dry")
+        for row in t.rows:
+            if row["key"] in ("skirting", "membrane", "tile_skirting", "waterstop") and row["quantity"] is not None and row["status"] == MEASURED:
+                row["status"], row["note"] = ESTIMATE, f"{taken}. {row['note']}".strip()
     if not rooms:
         return
     where = f"{len(rooms)} room{'s' if len(rooms) > 1 else ''} ({sum(_num(r.get('area_m2')) or 0.0 for r in rooms):.1f} m²) read here with no name on the plan"
@@ -209,8 +216,9 @@ def house_outside_the_wall(outer_wall: Mapping[str, Any] | None, regions: Sequen
                 for o in openings or () if o.get("detector") == "drawn_swing_arc" and o.get("closed_line_pdf_pts"))
     # other openings can be marked on a dimension line a few metres off the wall, so only one a building's width away tells of another part
     rooms = [Polygon(r["polygon_pdf_pts"]).buffer(0) for r in regions or () if len(r.get("polygon_pdf_pts") or ()) >= 3]
+    loose = [o for o in openings or () if o.get("detector") == "swing_between_solid_wall_ends"]
     for o in openings or ():
-        if o.get("detector") != "drawn_swing_arc" and len(o.get("bounds_pdf_pts") or ()) == 4:
+        if o.get("detector") != "drawn_swing_arc" and len(o.get("bounds_pdf_pts") or ()) == 4 and not (len(loose) == 1 and o is loose[0]):        # one leaf between two wall ends out there is a gate
             here = box(*o["bounds_pdf_pts"])
             doors += (here.distance(outline) * float(mm_per_pt) > ANOTHER_PART_MM and not any(s.distance(here) * float(mm_per_pt) < 500.0 for s in rooms))
     return found + ([f"{doors} opening{'s' if doors > 1 else ''}"] if doors else [])
@@ -769,9 +777,13 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
     left_out = [str(r) for k in ("unresolved_wet_rooms", "unclosed_wet_rooms") for r in wet.get(k) or ()]
     if whole is None and left_out:
         whole = _num(wet.get("measured_rooms_waterproofing_membrane_m2"))
+    in_garage = [r for r in left_out if re.search(r"\bGARAGE\b", r, re.IGNORECASE) and re.search(r"\b(?:LAUNDRY|L['\u2019]?DRY)\b", r, re.IGNORECASE)
+                 and not re.search(r"\b(?:BATH(?:ROOM)?|ENS(?:UITE)?|SHOWER|W\.?C|TOILET|POWDER)\b", r, re.IGNORECASE)]
+    left_out = [r for r in left_out if r not in in_garage]
     add("membrane", "Wet areas", "Total waterproofing membrane", whole, "m²", ("Waterproofing",),
-        status=REVIEW if left_out else ESTIMATE if allowance else MEASURED,
+        status=REVIEW if left_out else ESTIMATE if allowance or in_garage else MEASURED,
         note=". ".join(n for n in (f"Not in this total, because its floor was not read: {', '.join(dict.fromkeys(left_out))}" if left_out else "",
+                                   "The laundry is open to the garage, on its concrete floor, so no membrane is counted under it. Add it if you want one" if in_garage else "",
                                    _words(wet.get("shower_wall_basis"))) if n))
     floor_part, shower_part = _num(wet.get("floor_membrane_m2")), _num(wet.get("shower_wall_membrane_m2"))
     if whole is not None:

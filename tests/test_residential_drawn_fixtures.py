@@ -158,6 +158,12 @@ def test_a_vanity_whose_wall_line_is_broken_at_the_tap_is_read_whole():
     assert len(found) == 1 and round(found[0]["width_m"], 1) == 1.2 and found[0]["wall_side"] == "west"
 
 
+def test_the_rings_of_a_basins_tap_are_no_burners_in_a_bathroom():
+    drawings = [rect(0, 1000, 550, 2200), ring(275, 1600, 190), ring(275, 1600, 165), *[ring(x, y, 32) for x in (160, 400) for y in (1480, 1720)]]
+    got = [f["kind"] for f in read(drawings, [room("ENSUITE", 0, 0, 3000, 3000)], (3000, 3000))]
+    assert got == ["vanity"]
+
+
 def _said(x, y):
     return (pt(x) - 2, pt(y) - 2, pt(x) + 2, pt(y) + 2, "KITCHEN")
 

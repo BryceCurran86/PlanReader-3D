@@ -1144,6 +1144,8 @@ _EDITOR_MIN_SIDE_M = 0.05
 
 def _sized_for_editor(item: Mapping[str, Any], fx: Mapping[str, Any]) -> list[dict[str, Any]]:
     """The floor item at its drawn size in the editor's own terms. A bench wider than one cabinet may be becomes equal cabinets."""
+    if fx.get("angle_deg"):                                         # its room stands at an angle; the editor turns the other way round to the sheet
+        item = dict(item, rotationDeg=round((int(item.get("turn", 0)) * 90.0 - float(fx["angle_deg"])) % 360.0, 2) % 360.0)
     if not (fx.get("width_m") and fx.get("depth_m") and fx.get("height_m")):
         return [dict(item)]
     width, depth, height = (float(fx[k]) for k in ("width_m", "depth_m", "height_m"))
@@ -1159,7 +1161,8 @@ def _sized_for_editor(item: Mapping[str, Any], fx: Mapping[str, Any]) -> list[di
     for k in range(count):
         along = (k - (count - 1) / 2.0) * each
         x, y, z = item["point"]
-        point = [x, y, round(z + along, 3)] if int(item.get("turn", 0)) % 2 else [round(x + along, 3), y, z]
+        off = math.radians(float(fx.get("angle_deg") or 0.0)) + (math.pi / 2.0 if int(item.get("turn", 0)) % 2 else 0.0)        # the way its length runs on the plan
+        point = [round(x + along * math.cos(off), 3), y, round(z + along * math.sin(off), 3)]
         out.append(dict(item, id=item["id"] if k == 0 else f"{item['id']}-{k + 1}", point=point, cabinet=dict(options)))
     return out
 
@@ -1168,7 +1171,7 @@ def _point_on_worktop(parent: Mapping[str, Any], wx: float, wz: float, turn: int
     """Where a sink or cooktop sits, measured from the middle of its own benchtop as the editor does, not from the house corner."""
     size = parent.get("cabinet") or {}
     bench_w, bench_d, bench_h = (float(size.get(k) or v) for k, v in (("widthM", 0.9), ("depthM", 0.6), ("heightM", 0.9)))
-    angle = int(parent.get("turn", 0)) * math.pi / 2.0
+    angle = math.radians(parent["rotationDeg"]) if parent.get("rotationDeg") is not None else int(parent.get("turn", 0)) * math.pi / 2.0
     dx, dz = wx - parent["point"][0], wz - parent["point"][2]
     along = dx * math.cos(angle) - dz * math.sin(angle)
     back = dx * math.sin(angle) + dz * math.cos(angle)
@@ -1408,7 +1411,7 @@ def _floors_under_fittings(room_entries: Sequence[dict[str, Any]], fixtures: Seq
     rooms = [e["poly_m"] for e in room_entries]
     for fx in fixtures:
         b = fx.get("bounds_pt") or ()
-        if fx.get("source") != "drawn" or fx.get("host_kind") or fx.get("kind") == "shower" or len(b) != 4:
+        if fx.get("source") != "drawn" or fx.get("host_kind") or fx.get("kind") == "shower" or len(b) != 4 or fx.get("angle_deg"):
             continue
         x0, y0, x1, y1 = (float(v) * scale_m for v in b)
         front = {0: ((x0 + x1) / 2.0, y1 + 0.10), 1: (x1 + 0.10, (y0 + y1) / 2.0), 2: ((x0 + x1) / 2.0, y0 - 0.10), 3: (x0 - 0.10, (y0 + y1) / 2.0)}[int(fx.get("turn") or 0) % 4]
@@ -1524,6 +1527,9 @@ def _without_fittings_and_leaves(internals: Sequence[tuple[tuple[float, float], 
     for fx in fixtures:
         b = fx.get("bounds_pt") or ()
         if fx.get("source") == "drawn" and not fx.get("host_kind") and len(b) == 4:
+            if fx.get("corners_pt"):
+                edges.append(Polygon([(float(x) * scale_m - ox, float(y) * scale_m - oy) for x, y in fx["corners_pt"]]).buffer(0.02, join_style=2))
+                continue
             x0, y0, x1, y1 = (float(v) * scale_m - (ox, oy)[k % 2] for k, v in enumerate(b))
             out = [0.12] * 4                                             # left, top, right, bottom; nothing behind it, where its wall stands
             out[{0: 1, 1: 0, 2: 3, 3: 2}[int(fx.get("turn") or 0) % 4]] = -0.02
@@ -2849,7 +2855,7 @@ def build_vr_editable_design_from_ordered_geometry(
             placed_fixtures += 1
 
         # Overhead cupboards hang on the wall behind their bench, in the widths they are made, and leave any window clear
-        for oi, fx in enumerate(f for f in src_floor_fx if f.get("kind") == "overhead_cupboard"):
+        for oi, fx in enumerate(f for f in src_floor_fx if f.get("kind") == "overhead_cupboard" and not f.get("angle_deg")):
             x0, y0, x1, y1 = (float(v) * scale_m for v in fx["bounds_pt"])
             up = fx.get("wall_side") in ("west", "east")
             lo, hi = (y0 - oy, y1 - oy) if up else (x0 - ox, x1 - ox)

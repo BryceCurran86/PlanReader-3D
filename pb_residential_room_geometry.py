@@ -16,21 +16,24 @@ from shapely.geometry import Polygon
 RESIDENTIAL_ROOM_GEOMETRY_SCHEMA_VERSION = "1.0.0"
 
 _SPACE_CLASS_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("garage", re.compile(r"^STORE ST-\d+$")),                        # a storage cage on the car park floor
+    ("bedroom", re.compile(r"^ROOM WITH NO FITTINGS\b")),            # dry, and lined and trimmed like one
     ("wc_toilet", re.compile(r"\b(?:WC\d*|TOILET|TOI|PWD|PWDR|PDR|P['\u2019]DR|POWDER)\b", re.IGNORECASE)),
     ("robe_storage", re.compile(r"\b(?:ROBES?|WIR|WIL|BIR|LINEN|LIN|STORE|STOREROOM|STORAGE|COATS?|CUPBOARD|CPD|CPBD)\b", re.IGNORECASE)),
     ("pantry", re.compile(r"\b(?:PANTRY|WIP|BUTLER'?S?|SCULLERY)\b", re.IGNORECASE)),
-    ("wet_area", re.compile(r"\b(?:BATH\d*|BATHROOM\d*|ENS\d*|ENSUITE\d*|LAUNDRY|L['\u2019]?DRY|SHOWER|WET\s+ROOM)\b", re.IGNORECASE)),
+    ("wet_area", re.compile(r"\b(?:BATH\d*|BATHROOM\d*|ENS\d*|ENSUITE\d*|LAUNDRY|L['\u2019]?DRY|SHOWER|WET\s+ROOM|DOG\s+WASH)\b(?!\s+CHUTE)", re.IGNORECASE)),
     ("bedroom", re.compile(r"\b(?:BED\d*|BEDROOM\d*|MASTER|GUEST|STUDY|OFFICE|NURSERY)\b", re.IGNORECASE)),
-    ("living_open_plan", re.compile(r"\b(?:LIVING|DINING|KITCHEN|KIT|FAMILY|MEALS|MEDIA|LOUNGE|RUMPUS|THEATRE|SITTING|RETREAT|MPR|MULTI-?\s*PURPOSE|FLEX(?:IBLE)?\s+ROOM|ACTIVITY|GAMES|ENTERTAINMENT|RECEPTION)\b", re.IGNORECASE)),
-    ("garage", re.compile(r"\bGARAGE\b", re.IGNORECASE)),
-    ("circulation", re.compile(r"\b(?:HALL|HALLWAY|ENTRY|FOYER|PASSAGE|CORRIDOR|STAIRS?|LOBBY|LANDING)\b", re.IGNORECASE)),
+    ("living_open_plan", re.compile(r"\b(?:LIVING|DINING|KITCHEN|KIT|FAMILY|MEALS|MEDIA|LOUNGE|RUMPUS|THEATRE|SITTING|RETREAT|MPR|MULTI-?\s*PURPOSE|FLEX(?:IBLE)?\s+ROOM|ACTIVITY|GAMES|ENTERTAINMENT|RECEPTION|STUDIO|SUN\s?ROOM|LUNCH\s?ROOM|MEETING(?:\s+ROOM)?|MULTI-?\s*FUNCTION|LIBRARY|GYM|MUSIC|CINEMA)\b", re.IGNORECASE)),
+    # a garage, and the rooms with the same bare concrete floor and no timber skirting
+    ("garage", re.compile(r"\b(?:GARAGE|WORKSHOP|CAR\s?PARK|BIKES?(?:\s+(?:ROOM|STORE))?|(?:GARBAGE|WASTE|BIN|BINS|PUMP|PLANT|COMMS|SWITCH|METER|BOILER)\s*(?:ROOM|STORE|AREA)|BULKY\s+WASTE)\b", re.IGNORECASE)),
+    ("circulation", re.compile(r"\b(?:HALL|HALLWAY|ENTRY|FOYER|PASSAGE|CORRIDOR|STAIRS?|LOBBY|LANDING|MUD\s?ROOM|VESTIBULE)\b", re.IGNORECASE)),
     ("outdoor_covered", re.compile(r"\b(?:ALFRESCO|CARPORT|PORCH|POR['\u2019]|PATIO|VERANDAH|BALCONY|DECK|TERRACE|COURT\s?YARD|COURT|GARDEN|OPEN\s+SPACE|POS)(?![A-Z])", re.IGNORECASE)),
 )
 # "Living Court", "Dining Terrace", "Master Balcony": the last word says what it is, the first only what it belongs to
 _ENDS_OUTDOORS_RE = re.compile(r"\b(?:ALFRESCO|CARPORT|PORCH|PORTICO|PATIO|VERANDAH?|PERGOLA|BALCONY|DECK|TERRACE|COURT\s?YARD|COURT|GARDEN)\s*\d*\s*$", re.IGNORECASE)
 _LETTERS_WITH_STOPS_RE = re.compile(r"\b(?:[A-Z]\.){1,3}[A-Z]\b\.?", re.IGNORECASE)
 # floor nobody walks on: open air, a shaft, or a lift
-_NO_FLOOR_RE = re.compile(r"\b(?:VOID|LIFT|DUCT|RISER|SHAFT|SERVICES?)\b", re.IGNORECASE)
+_NO_FLOOR_RE = re.compile(r"\b(?:VOID|CHUTE|LIFT|DUCT|RISER|SHAFT|SERVICES?)\b", re.IGNORECASE)
 
 
 def _polygon_from_region(region: Mapping[str, Any]) -> Optional[Polygon]:

@@ -32,6 +32,23 @@ def test_a_niche_a_bare_strip_and_a_strip_past_the_wall_end_are_not_windows():
     assert windows_cut_into_solid_walls(_sheet(strip=(290.0, 330.0)), mm_per_pt=MM) == []
 
 
+def _painted_over(glass=True, wall_to=320):
+    page = fitz.open().new_page(width=400, height=300)
+    black, white = (0, 0, 0), (1, 1, 1)
+    page.draw_rect(fitz.Rect(60, 100, wall_to, 104.3), color=black, fill=black, width=0.5)
+    page.draw_rect(fitz.Rect(150, 100, 175.2, 104.3), color=black, fill=white, width=0.3)
+    if glass:
+        page.draw_line((150, 102.2), (175.2, 102.2), color=black, width=0.3)
+    return page.get_drawings()
+
+
+def test_a_window_painted_over_the_whole_depth_of_a_solid_wall_is_known_by_its_glass():
+    (found,) = windows_cut_into_solid_walls(_painted_over(), mm_per_pt=MM)
+    assert abs(found["gap_width_mm"] - 889) < 3 and abs(found["wall_thickness_mm"] - 151.7) < 2
+    assert windows_cut_into_solid_walls(_painted_over(glass=False), mm_per_pt=MM) == []              # a doorway, or a patch
+    assert windows_cut_into_solid_walls(_painted_over(wall_to=170), mm_per_pt=MM) == []              # no wall past it
+
+
 def test_it_is_counted_once_with_the_rest_of_the_openings():
     out = detect_drawn_plan_openings(_sheet(), mm_per_pt=MM)
     assert [o["opening_category"] for o in out["openings"]] == ["window"]

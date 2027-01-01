@@ -747,11 +747,15 @@ def fixtures_drawn_on(page: Any, regions: Any, mm_per_pt: float, walls: Any = No
 
     native_words = page.get_text("words")
     traced = drawings_of_fittings(page, regions, native_words, mm_per_pt=mm_per_pt)
-    return drawn_fixtures(
-        traced or shared_native_drawings(page), regions, mm_per_pt=mm_per_pt, page=None if traced else page, pictured=bool(traced),
-        walls=[(w.get("start_pdf_pts") or w.get("start"), w.get("end_pdf_pts") or w.get("end"), w.get("thickness_mm") or 0.0) for w in walls or ()],
-        words=words_read_both_ways(native_words, ocr_words),
-    )
+    from pb_residential_angled_fittings import fittings_at_every_angle
+
+    def read(drawings, rooms, its_walls, words, square):
+        return drawn_fixtures(drawings, rooms, mm_per_pt=mm_per_pt, page=None if traced or not square else page, pictured=bool(traced), walls=its_walls, words=words)
+
+    return fittings_at_every_angle(
+        regions, traced or shared_native_drawings(page),
+        [(w.get("start_pdf_pts") or w.get("start"), w.get("end_pdf_pts") or w.get("end"), w.get("thickness_mm") or 0.0) for w in walls or ()],
+        words_read_both_ways(native_words, ocr_words), float(mm_per_pt), read)
 
 
 def extract_source_fixtures_and_electrical(

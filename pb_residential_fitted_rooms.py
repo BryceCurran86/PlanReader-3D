@@ -6,6 +6,8 @@ from typing import Any, Mapping, Sequence
 
 from shapely.geometry import Point, Polygon
 
+from pb_residential_angled_fittings import turned_box, turner
+
 SHOWER_MEMBRANE_M = 1.8          # NCC 2022 part 10.2: shower walls are waterproofed to 1,800 mm
 SPLASHBACK_M = 0.6               # the usual gap from bench to overhead cupboards; the plans seldom give one
 PAST_THE_TRAY_MM = 150.0         # a tray may be drawn a little off the wall's face
@@ -61,9 +63,11 @@ def _windows_behind(o: Mapping[str, Any], openings: Sequence[Mapping[str, Any]],
     b, back = o["bounds_pt"], o.get("wall_side")
     up = back in ("west", "east")
     at = {"west": b[0], "east": b[2], "north": b[1], "south": b[3]}[back]
-    lost = 0.0
+    lost, deg = 0.0, o.get("angle_deg")
     for w in openings or ():
         g = w.get("bounds_pdf_pts") or w.get("bbox_pdf_pts")
+        if g and deg:
+            g = turned_box(g, deg, w.get("corners_pdf_pts"))
         if not g or w.get("opening_category") not in ("window", "sliding_door"):
             continue
         i = 0 if up else 1
@@ -94,6 +98,12 @@ def fitted_rooms(fixtures: Sequence[Mapping[str, Any]], regions: Sequence[Mappin
         if here is None:
             continue
         b, kind = f["bounds_pt"], f["kind"]
+        if f.get("angle_deg"):                                  # measured on the sheet turned square to its room
+            from shapely.ops import transform
+
+            onto = turner(f["angle_deg"])[0]
+            b, poly = f["square_bounds_pt"], transform(lambda xs, ys: tuple(zip(*(onto(x, y) for x, y in zip(xs, ys)))), poly)
+            f = {**f, "bounds_pt": b}
         if kind == "shower":
             sides = walled_sides(b, poly, mm)
             walls, open_ = sum(n for _s, n, w in sides if w), sum(n for _s, n, w in sides if not w)

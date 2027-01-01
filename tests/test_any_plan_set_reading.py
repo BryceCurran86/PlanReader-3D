@@ -341,6 +341,8 @@ def test_an_outer_wall_that_leaves_out_part_of_the_building_is_found():
         return {"detector": "printed_size", "opening_category": "garage_door", "bounds_pdf_pts": [x, 10, x + 4, 80]}
     assert house_outside_the_wall(wall, [], [roller(260)], 35.278) == []                       # marked on its dimension line, two metres off the wall
     assert house_outside_the_wall(wall, [], [roller(500)], 35.278) == ["1 opening"]            # in the wall of a part that was not traced
+    gate = lambda x: {**roller(x), "detector": "swing_between_solid_wall_ends"}
+    assert house_outside_the_wall(wall, [], [gate(500)], 35.278) == [] and house_outside_the_wall(wall, [], [gate(500), gate(560)], 35.278) == ["2 openings"]
 
 
 def test_two_floor_plans_of_one_building_hold_the_roof_and_slab_and_separate_homes_do_not():
