@@ -38,7 +38,7 @@ import requests
 import streamlit as st
 from PIL import Image, ImageDraw, ImageFont
 
-from pb_region import REGIONS, Region, current as region_now, install_wording, region_for, set_region
+from pb_region import REGIONS, Region, current as region_now, install_wording, local_rows, region_for, say as region_say, set_region
 from pb_takeoff_row_contract import (
     COMMERCIAL_PROVENANCE_FIELDS as TAKEOFF_PROVENANCE_FIELDS,
     EDITABLE_FIELDS as TAKEOFF_EDITABLE_FIELDS,
@@ -3769,7 +3769,7 @@ def quote_summary_frame(workspace_id: int) -> pd.DataFrame:
 
 def per_level_summary_csv(workspace_id: int) -> str:
     frame = quote_summary_frame(workspace_id)
-    return frame.to_csv(index=False) if not frame.empty else ""
+    return local_rows(frame).to_csv(index=False) if not frame.empty else ""
 
 
 def quote_workbook_bytes(workspace_id: int) -> bytes:
@@ -3823,7 +3823,7 @@ def quote_workbook_bytes(workspace_id: int) -> bytes:
     output = io.BytesIO()
     with pd.ExcelWriter(output, engine="openpyxl") as writer:
         for sheet_name, frame in sheets:
-            frame.to_excel(writer, index=False, sheet_name=sheet_name[:31])
+            local_rows(frame).to_excel(writer, index=False, sheet_name=sheet_name[:31])
             ws = writer.book[sheet_name[:31]]
             ws.freeze_panes = "A2"
             ws.auto_filter.ref = ws.dimensions
@@ -3857,7 +3857,7 @@ def quote_pdf_bytes(workspace_id: int) -> bytes:
     grand = to_float(subtotal_ex + gst_amount)
 
     from reportlab.lib import colors
-    from pb_region import page_size
+    from pb_region import measure, page_size, say
     from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
     from reportlab.lib.units import mm
     from reportlab.platypus import (
@@ -3895,7 +3895,7 @@ def quote_pdf_bytes(workspace_id: int) -> bytes:
     flow.append(info)
     flow.append(Spacer(1, 8))
 
-    flow.append(Paragraph("Per-level pricing (ex GST)", h2))
+    flow.append(Paragraph(say("Per-level pricing (ex GST)"), h2))
     flow.append(Paragraph(
         f"Internal pricing basis: <b>{pricing_basis_label(settings['internal_pricing_basis'])}</b>"
         + (" — internal wall rates apply to each level's floor area (floor m²), with measured wall m² shown for reference." if settings["internal_pricing_basis"] == "floor_m2" else " — internal rates apply to each measured wall area."),
@@ -3915,6 +3915,13 @@ def quote_pdf_bytes(workspace_id: int) -> bytes:
                      f"{to_float(levels['count'].sum()):,.1f}", f"{to_float(levels['paint_litres'].sum()):,.1f}",
                      f"{to_float(levels['labour_hours'].sum()):,.1f}", f"${sub_total:,.2f}", f"${markup:,.2f}",
                      f"${gst_amount:,.2f}", f"${grand:,.2f}"])
+        in_feet = {2: "m²", 3: "m²", 4: "lm", 6: "l"}
+        body = [[say(c) for c in body[0]]] + [[f"{measure(float(c.replace(',', '')), in_feet[i])[0]:,.1f}" if i in in_feet else say(c) for i, c in enumerate(r)] for r in body[1:]]
+        if region_now().feet:
+            body[0][2:5], body[0][6] = ["Sq ft", "Floor sq ft", "Lin ft"], "Paint (gal)"
+        elif region_now().code == "GB":
+            body[0][-1] = "Total inc VAT"
+        body[0] = [Paragraph(f"<font color='white'><b>{c}</b></font>", ParagraphStyle("PHead", fontSize=7.2, leading=8.4)) for c in body[0]] if region_now().code != "AU" else body[0]
         table = Table(body, repeatRows=1, colWidths=[20 * mm, 12 * mm, 15 * mm, 15 * mm, 12 * mm, 13 * mm, 16 * mm, 19 * mm, 23 * mm, 17 * mm, 14 * mm, 23 * mm])
         table.setStyle(TableStyle([
             ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
@@ -3930,7 +3937,7 @@ def quote_pdf_bytes(workspace_id: int) -> bytes:
         flow.append(table)
     flow.append(Spacer(1, 6))
     flow.append(HRFlowable(width="100%", thickness=0.5, color=colors.HexColor("#8B6F47")))
-    flow.append(Paragraph(f"<b>Mark-up (ex GST):</b> {settings['pricing_margin_pct']:.1f}% · <b>GST:</b> {settings['gst_rate_pct']:.1f}% · <b>Total inc GST:</b> ${grand:,.2f}", h2))
+    flow.append(Paragraph(say(f"<b>Mark-up (ex GST):</b> {settings['pricing_margin_pct']:.1f}% · <b>GST:</b> {settings['gst_rate_pct']:.1f}% · <b>Total inc GST:</b> ${grand:,.2f}"), h2))
     flow.append(Paragraph(str(settings["quote_footer"]), small))
     doc.build(flow)
     return buf.getvalue()
@@ -4420,7 +4427,7 @@ def excel_export_bytes(workspace_id: int) -> bytes:
     output = io.BytesIO()
     with pd.ExcelWriter(output, engine="openpyxl") as writer:
         for sheet_name, frame in sheets:
-            frame.to_excel(writer, index=False, sheet_name=sheet_name[:31])
+            local_rows(frame).to_excel(writer, index=False, sheet_name=sheet_name[:31])
             ws = writer.book[sheet_name[:31]]
             ws.freeze_panes = "A2"
             ws.auto_filter.ref = ws.dimensions
@@ -4938,7 +4945,7 @@ def _progress_package_readme(workspace: dict[str, Any], takeoff: pd.DataFrame, p
         lines.append(f"Measured m2:      {to_float(work.loc[work['unit'].map(_normalise_unit).eq('m²'), 'quantity'].sum()):,.2f}")
         lines.append(f"Paint litres:     {to_float(work['paint_litres'].sum()):,.2f}")
         lines.append(f"Labour hours:     {to_float(work['labour_hours'].sum()):,.2f}")
-        lines.append(f"Value ex GST:     ${to_float(work['value_ex_gst'].sum()):,.2f}")
+        lines.append(region_say(f"Value ex GST:     ${to_float(work['value_ex_gst'].sum()):,.2f}"))
         if "row_role" in takeoff.columns:
             floor = takeoff.loc[
                 takeoff["row_role"].fillna("").eq("floor_area")

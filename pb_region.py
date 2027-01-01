@@ -199,7 +199,18 @@ def heading(text: Any) -> Any:
     return _UNIT_HEADING_RE.sub(lambda m: "ft-in" if m[2] == "mm" else _UNITS[(m[1] or m[2]).lower()][0], said)
 
 
-_QUANTITIES, _A_UNIT = ("Quantity", "Qty", "quantity", "qty", "Net Qty", "Order Qty"), ("Unit", "unit", "UOM")
+# the take-off's own column names: what each holds, and what it is called in feet
+_COLUMNS = {"m2": ("m\u00b2", "sq_ft"), "floor_m2": ("m\u00b2", "floor_sq_ft"), "wall_m2": ("m\u00b2", "wall_sq_ft"), "area_m2": ("m\u00b2", "area_sq_ft"), "lm": ("lm", "lin_ft"),
+            "paint_litres": ("l", "paint_gallons")}
+_RATES = ("rate", "unit_rate", "rate_ex_gst", "rate_per_unit", "Rate")
+
+
+def _column(name: str) -> str:
+    tax = current().tax.lower().replace(" ", "_").replace("/", "_")
+    return re.sub(r"(^|_)gst$", lambda m: m[1] + tax, name)
+
+
+_QUANTITIES, _A_UNIT = ("Quantity", "Qty", "quantity", "qty", "Net Qty", "Order Qty", "priced_quantity", "ai_baseline_quantity", "pre_map_quantity"), ("Unit", "unit", "UOM")
 
 
 def local_row(row: Mapping[str, Any]) -> dict[str, Any]:
@@ -209,14 +220,19 @@ def local_row(row: Mapping[str, Any]) -> dict[str, Any]:
     unit_key = next((k for k in _A_UNIT if k in row), None)
     out = {}
     for key, value in row.items():
+        if current().feet and key in _COLUMNS:
+            out[_COLUMNS[key][1]] = measure(value, _COLUMNS[key][0])[0]
+            continue
         named = re.search(r"m\u00b2|m\u00b3|\blm\b|(?<=\()mm(?=\))|(?<=\()m(?=\))", key) if isinstance(key, str) else None
         if unit_key and key in _QUANTITIES:
             value = measure(value, row[unit_key])[0]
+        elif unit_key and key in _RATES:
+            value = rate(value, row[unit_key])
         elif key == unit_key:
             value = measure(0, value)[1]
         elif named and _is_number(value) and current().feet and not unit_key:
             value = feet_and_inches(value) if named[0] == "mm" else measure(value, named[0])[0]
-        out[heading(key)] = say(value)
+        out[_column(heading(key)) if isinstance(key, str) else key] = say(value)
     return out
 
 
@@ -226,7 +242,7 @@ def local_rows(data: Any) -> Any:
         return data
     if hasattr(data, "to_dict") and hasattr(data, "columns"):
         import pandas as pd
-        return pd.DataFrame([local_row(r) for r in data.to_dict("records")], columns=[heading(c) for c in data.columns]) if len(data) else data
+        return pd.DataFrame([local_row(r) for r in data.to_dict("records")], columns=list(local_row(dict.fromkeys(data.columns)))) if len(data) else data
     if isinstance(data, Sequence) and not isinstance(data, str) and data and all(isinstance(r, Mapping) for r in data):
         return [local_row(r) for r in data]
     return data

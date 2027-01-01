@@ -118,3 +118,16 @@ def test_a_published_house_carries_its_country_and_is_repriced_in_it(tmp_path):
     assert json.loads((tmp_path / "house-gb" / "review_scene.json").read_text(encoding="utf-8"))["region"] == {"code": "GB", "feet": False, "rooms": {}, "taxPercent": 20}
     price = recalculate_takeoff_from_vr_draft(json.loads((tmp_path / "house-gb" / "base_costing.json").read_text(encoding="utf-8")), house)
     assert price["gst_pct"] == 20 and price["grand_total_inc_gst"] == 0.0 and R.current() is R.AUSTRALIA
+
+
+def test_the_take_offs_own_columns_are_named_and_converted_together():
+    rows = [{"element": "Walls", "quantity": 10.0, "unit": "m\u00b2", "rate": 20.0, "value_ex_gst": 200.0}]
+    levels = [{"level": "Ground", "m2": 10.0, "floor_m2": 5.0, "lm": 2.0, "paint_litres": 4.0, "gst": 20.0, "total_inc_gst": 220.0}]
+    assert R.local_rows(levels) is levels
+    R.set_region(R.region_for("US"))
+    row = R.local_rows(rows)[0]
+    assert row["unit"] == "sq ft" and row["quantity"] * row["rate"] == pytest.approx(row["value_ex_sales_tax"], abs=0.01)
+    level = R.local_rows(levels)[0]
+    assert level["sq_ft"] == pytest.approx(107.6391) and level["floor_sq_ft"] == pytest.approx(53.8196) and level["lin_ft"] == pytest.approx(6.5617) and level["total_inc_sales_tax"] == 220.0 and level["sales_tax"] == 20.0
+    import pandas as pd
+    assert list(R.local_rows(pd.DataFrame(levels)).columns) == list(level) and R.local_rows(pd.DataFrame(columns=["m2"])).empty
