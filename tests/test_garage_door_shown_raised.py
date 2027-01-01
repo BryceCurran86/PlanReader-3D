@@ -48,3 +48,10 @@ def test_a_room_edge_running_out_through_the_doorway_still_gives_the_door():
     ink = [{"color": (0, 0, 0), "type": "s", "items": [("l", fitz.Point(a), fitz.Point(b)) for a, b in past]}]
     (door,) = garage_doors_shown_raised(ink, [{"display_name": "GARAGE", "polygon_pdf_pts": room}], [], WALL, mm_per_pt=MM)
     assert door["bounds_pdf_pts"][3] == 177 and door["wall_thickness_mm"] == 200
+
+
+def test_a_gap_read_with_no_door_takes_the_raised_door_drawn_behind_it():
+    gap = {"opening_id": "gap-1", "opening_category": "open_passage", "gap_width_mm": 120 * MM, "bounds_pdf_pts": [20, 170, 140, 177]}
+    (door,) = drawn(*BOX, openings=[gap])
+    assert door["opening_id"] == "gap-1" and door["opening_category"] == "garage_door"
+    assert drawn(*BOX, openings=[dict(gap, gap_width_mm=900.0)]) == [] and drawn(*BOX, openings=[dict(gap, opening_category="window")]) == []
