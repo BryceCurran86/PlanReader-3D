@@ -253,6 +253,12 @@ def _rewrite(page: Any, lines: list[dict[str, Any]], again: list[tuple[dict[str,
             _write(page, line, new[id(line)])
 
 
+def _is_a_room(text: str) -> bool:
+    from pb_residential_ingestion_suite import _OUTLINED_ROOM_RE
+
+    return bool(_OUTLINED_ROOM_RE.fullmatch(text))
+
+
 def sheets_in_millimetres(payload: bytes, country: Optional[str] = None) -> tuple[bytes, dict[int, dict[str, Any]]]:
     """The document with the sizes on each feet-and-inches sheet written in millimetres, and how many on each. Other sheets are untouched.
 
@@ -262,6 +268,7 @@ def sheets_in_millimetres(payload: bytes, country: Optional[str] = None) -> tupl
     import fitz
 
     from pb_overseas_room_names import known_name
+    from pb_plan_drawn_twice_on_a_sheet import names_onto_the_plan_with_sizes
 
     changed: dict[int, dict[str, int]] = {}
     with fitz.open(stream=payload, filetype="pdf") as doc:
@@ -284,6 +291,8 @@ def sheets_in_millimetres(payload: bytes, country: Optional[str] = None) -> tupl
             changed[page.number] = {"sizes_written_in_mm": len(again) - len(names)}
             if names:
                 changed[page.number]["room_names"] = {names[id(line)]: " ".join(line["text"].split()).upper() for line, _new in again if id(line) in names}
+            if page.number in in_feet and names_onto_the_plan_with_sizes(page, _lines(page), _is_a_room, _write):
+                changed[page.number]["plan_drawn_twice"] = True
         return (doc.tobytes(garbage=3, deflate=True), changed) if changed else (payload, changed)
 
 
