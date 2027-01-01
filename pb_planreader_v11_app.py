@@ -105,7 +105,7 @@ def _v121_app_css() -> None:
 app.app_css = _v121_app_css
 
 
-def _v124_subscription_takeoff_page(workspace, session_api_key, ai_provider="OpenAI"):
+def _v124_subscription_takeoff_page(workspace, session_api_key, ai_provider="Google Gemini"):
     """Add a read-only calculated Total Value column to the editable take-off table.
 
     The core app already calculates ``value_ex_gst`` in ``dataframe_for_takeoff``.

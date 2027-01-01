@@ -10,7 +10,7 @@ import pb_subscription_core_guard_v1218 as guard_v1218
 
 class SubscriptionCoreGuardV1218Tests(unittest.TestCase):
     def _app(self):
-        def legacy_takeoff_renderer(workspace, session_api_key="", ai_provider="OpenAI"):
+        def legacy_takeoff_renderer(workspace, session_api_key="", ai_provider="Google Gemini"):
             return (workspace, session_api_key, ai_provider)
 
         return SimpleNamespace(
@@ -34,7 +34,7 @@ class SubscriptionCoreGuardV1218Tests(unittest.TestCase):
 
         self.assertIs(app._pb_core_subscription_takeoff_page, core)
         selected_core = app._pb_selected_subscription_core_v1217
-        self.assertEqual(selected_core({"id": 7}, "key", "OpenAI"), ({"id": 7}, "key", "OpenAI"))
+        self.assertEqual(selected_core({"id": 7}, "key", "Google Gemini"), ({"id": 7}, "key", "Google Gemini"))
         self.assertTrue(getattr(app, "_pb_selected_pages_v1217_applied", False))
 
     def test_guard_is_idempotent_and_does_not_replace_captured_core(self):

@@ -195,3 +195,21 @@ assert "switched off" in page.error[0].value and not page.sidebar.selectbox
     env |= {"PLANREADER_ENV": "production", "PLANREADER_DATA_DIR": str(tmp_path / "disk"), "JOBHUB_DB_PATH": str(tmp_path / "jobhub.db"), "PYTHONUTF8": "1"}
     done = subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=env, capture_output=True, text=True, encoding="utf-8")
     assert done.returncode == 0, done.stderr[-3000:]
+
+
+def test_a_house_goes_to_jobhub_at_the_price_of_its_take_off(online):
+    """Sent unedited, the job costs what the plans were priced at. It used to be priced from the 3D model alone, which holds less than the take-off."""
+    import pb_vr_local_suite_server as vr
+
+    wall = {"id": "w1", "role": "external", "start": [0.0, 0.0], "end": [5.0, 0.0], "height": 2.4, "thickness": 0.11, "openings": []}
+    draft = {"geometry": {"walls": [wall], "ceilings": [], "designStoreys": [], "floorFinishRegions": []}, "shell": {"roof": "off"}}
+    lines = [{"rate_key": "external_facade_cladding", "trade": "External walls", "quantity": 200.0, "unit": "m2", "rate": 42.0, "line_total": 8400.0, "total_aud": 8400.0}]
+    priced = {"lines": lines, "subtotal_ex_gst": 8400.0, "gst": 840.0, "grand_total_inc_gst": 9240.0}
+    _, browser = online
+    made = vr.publish_workspace_to_local_vr("house", manifest=dict(HOUSE), design_draft=draft, base_live_costing=priced, organization_id=7, workspaces_root=vr.VR_WORKSPACES_ROOT)
+    builder = browser()
+    builder.get(_path(made["desktop_url"]))
+    at = f"/api/editor/workspaces/{made['workspace_slug']}"
+    shown = builder.post(at + "/recalculate", json=draft).json()["grand_total_inc_gst"]
+    sent = builder.post(at + "/publish-jobhub", json={"draft": draft})
+    assert sent.status_code == 200 and sent.json()["grand_total_inc_gst"] == shown == 9240.0
