@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import math
 import re
+from bisect import bisect_left, bisect_right
 from functools import lru_cache
 from statistics import median
 from typing import Any, Iterable, Mapping, Optional, Sequence
@@ -394,24 +395,39 @@ def heights_storey_by_storey(storeys: Sequence[Mapping[str, Any]], sheets: Seque
     used: set[tuple[int, Box]] = set()
     out: dict[tuple[int, str], dict[str, Any]] = {}
 
-    def fits(wall, trimmed: bool = False, mixed: bool = False) -> list[tuple]:
+    kept: dict[tuple, tuple[int, list[tuple]]] = {}               # what a wall found on a sheet, good until another frame there is taken
+
+    def on_sheet(wall, s: int, sheet, trimmed: bool, mixed: bool) -> list[tuple]:
+        taken = sum(1 for k, _f in used if k == s)
+        held = kept.get((id(wall), s, trimmed, mixed))
+        if held is not None and held[0] == taken:
+            return held[1]
         mm, ops, found = wall["mm"], wall["ops"], {}
-        for s, sheet in enumerate(sheets):
-            if _another_home(wall["home"], sheet.get("home")) or mixed and (sheet.get("shaded") or not sheet.get("named", True)):
-                continue
-            frames = [f for f in sheet["frames"] if (s, f) not in used]
-            less = {(o["key"], f): (o["z"] - o["a"] - f[2] + f[0]) * mm for o in ops for f in frames}
-            wide = [(o, f) for o in ops for f in frames if (-WIDTH_AGREES_MM <= less[(o["key"], f)] <= TRIM_MM if mixed else
-                                                                    WIDTH_AGREES_MM < less[(o["key"], f)] <= TRIM_MM if trimmed else abs(less[(o["key"], f)]) <= WIDTH_AGREES_MM)]
-            for o, f in wide:
-                move = (f[0] + f[2] - o["a"] - o["z"]) / 2.0
-                hit = [(p["key"], g) for p, g in wide if min(g[3], f[3]) > max(g[1], f[1])
-                       and abs((g[0] + g[2] - p["a"] - p["z"]) / 2.0 - move) * mm <= PLACE_AGREES_MM
-                       and (not trimmed or abs(less[(p["key"], g)] - less[(o["key"], f)]) <= TRIM_VARIES_MM)]
-                keys = {k for k, _g in hit}
-                if len(keys) >= 3 or (not trimmed and not mixed and len(keys) == 2 == len(ops) and sheet.get("named", True)):
-                    found[(s, frozenset(hit))] = (len(keys), s, frozenset(hit), move)
-        return sorted(((*v, trimmed or mixed) for v in found.values()), key=lambda t: (-t[0], -len(t[2]), t[1], t[3]))
+        frames = [f for f in sheet["frames"] if (s, f) not in used]
+        wide = []                                                   # (wall opening, frame, how much narrower, how far along)
+        for o in ops:
+            for f in frames:
+                less = (o["z"] - o["a"] - f[2] + f[0]) * mm
+                if (-WIDTH_AGREES_MM <= less <= TRIM_MM if mixed else WIDTH_AGREES_MM < less <= TRIM_MM if trimmed else abs(less) <= WIDTH_AGREES_MM):
+                    wide.append((o["key"], f, less, (f[0] + f[2] - o["a"] - o["z"]) / 2.0))
+        order = sorted(range(len(wide)), key=lambda i: wide[i][3])
+        moves, reach = [wide[i][3] for i in order], PLACE_AGREES_MM / mm + 1e-6
+        for _key, f, short, move in wide:
+            close = sorted(order[bisect_left(moves, move - reach):bisect_right(moves, move + reach)])
+            hit = [(k, g) for k, g, less, at in (wide[i] for i in close) if min(g[3], f[3]) > max(g[1], f[1])
+                   and abs(at - move) * mm <= PLACE_AGREES_MM and (not trimmed or abs(less - short) <= TRIM_VARIES_MM)]
+            keys = {k for k, _g in hit}
+            if len(keys) >= 3 or (not trimmed and not mixed and len(keys) == 2 == len(ops) and sheet.get("named", True)):
+                row = frozenset(hit)
+                found[row] = (len(keys), s, row, move)
+        kept[(id(wall), s, trimmed, mixed)] = (taken, list(found.values()))
+        return kept[(id(wall), s, trimmed, mixed)][1]
+
+    def fits(wall, trimmed: bool = False, mixed: bool = False) -> list[tuple]:
+        found = [v for s, sheet in enumerate(sheets)
+                 if not (_another_home(wall["home"], sheet.get("home")) or mixed and (sheet.get("shaded") or not sheet.get("named", True)))
+                 for v in on_sheet(wall, s, sheet, trimmed, mixed)]
+        return sorted(((*v, trimmed or mixed) for v in found), key=lambda t: (-t[0], -len(t[2]), t[1], t[3]))
 
     def drawn_again(one, two, mm) -> bool:
         """The same elevation on another sheet: every opening of the wall the same size on both."""
