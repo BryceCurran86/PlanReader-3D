@@ -373,8 +373,50 @@ def _without_curved_walls(arcs: Sequence[SwingArc], mm_per_pt: float) -> list[Sw
     return [a for a in arcs if not any(b is not a and faces(a, b) for b in arcs)]
 
 
+PART_OPEN_DEG = 20.0
+ON_THE_LINE_SHARE, LEAF_MEETS_SHARE = 0.06, 0.06
+
+
+def _doors_drawn_part_open(curves: Sequence[tuple], drawings: Sequence[Mapping[str, Any]]) -> list[SwingArc]:
+    """Doors drawn standing part open: a short curve from the closed latch to the end of the leaf, and the leaf back to the hinge.
+
+    Each is given as the quarter circle it is part of. The leaf has to be there, as long as the curve is wide, and the other end
+    of the curve has to be level with the hinge: a rounded corner has no leaf, and the sides of a marked angle run on past it.
+    """
+    if not curves:
+        return []
+    import numpy as np
+
+    segs = _straight_segments(drawings)
+    if not segs:
+        return []
+    table = np.array([(*a, *b) for _i, a, b in segs], dtype=float)
+    out = []
+    for (cx, cy), r, first, last, idx in curves:
+        near = LEAF_MEETS_SHARE * r
+        found = []
+        for shut, leaf_end in ((first, last), (last, first)):
+            dx, dy = shut[0] - cx, shut[1] - cy
+            if min(abs(dx), abs(dy)) > ON_THE_LINE_SHARE * r:
+                continue
+            from_hinge = [np.hypot(table[:, k] - cx, table[:, k + 1] - cy) <= near for k in (0, 2)]
+            at_end = [np.hypot(table[:, k] - leaf_end[0], table[:, k + 1] - leaf_end[1]) <= near for k in (0, 2)]
+            leaf = np.flatnonzero(from_hinge[0] & at_end[1] | from_hinge[1] & at_end[0])
+            if len(leaf):
+                found.append((shut, leaf_end, leaf))
+        if len(found) != 1:
+            continue
+        shut, leaf_end, leaf = found[0]
+        level = abs(shut[0] - cx) >= abs(shut[1] - cy)
+        side = math.copysign(r, leaf_end[1] - cy if level else leaf_end[0] - cx)
+        square = (cx, cy + side) if level else (cx + side, cy)
+        out.append(SwingArc((cx, cy), r, shut, square, 90.0, idx, tuple(dict.fromkeys((idx, *(segs[n][0] for n in leaf))))))
+    return out
+
+
 def _swing_arcs(drawings: Sequence[Mapping[str, Any]], mm_per_pt: float, lightest: float = 0.45) -> list[SwingArc]:
     arcs: list[SwingArc] = []
+    part_open: list[tuple] = []
     lo, hi = MIN_LEAF_MM / mm_per_pt, MAX_LEAF_MM / mm_per_pt
     for idx, pts in path_chains(drawings, lightest):
         if len(pts) < MIN_CHAIN_VERTICES and not any(
@@ -390,6 +432,8 @@ def _swing_arcs(drawings: Sequence[Mapping[str, Any]], mm_per_pt: float, lightes
         if not lo <= r <= hi or rms > MAX_FIT_RESIDUAL_FRACTION * r:
             continue
         sweep = _sweep_deg(cx, cy, pts)
+        if PART_OPEN_DEG <= sweep < MIN_SWEEP_DEG:
+            part_open.append(((cx, cy), r, pts[0], pts[-1], idx))
         if not MIN_SWEEP_DEG <= sweep <= MAX_SWEEP_DEG:
             continue
         arcs.append(SwingArc((cx, cy), r, pts[0], pts[-1], sweep, idx))
@@ -404,7 +448,7 @@ def _swing_arcs(drawings: Sequence[Mapping[str, Any]], mm_per_pt: float, lightes
         if not MIN_SWEEP_DEG <= sweep <= MAX_SWEEP_DEG:
             continue
         arcs.append(SwingArc((cx, cy), r, pts[0], pts[-1], sweep, members[0], tuple(members)))
-    return arcs
+    return arcs + _doors_drawn_part_open(part_open, drawings)
 
 
 @once_per_drawing
