@@ -665,7 +665,7 @@ def doorways_under_swings(drawings, arcs, *, mm_per_pt: float, taken=()) -> list
 
 
 _WINDOW_TAG_RE = re.compile(r"WT?\s*-?\s*\d{1,3}[A-Z]?")
-_DOOR_TAG_RE = re.compile(r"DT?\s*-?\s*\d{1,3}[A-Z]?")
+_DOOR_TAG_RE = re.compile(r"D[RT]?\s*-?\s*\d{1,3}[A-Z]?")
 _SLIDER_TAG_RE = re.compile(r"SG?D\s*-?\s*\d{1,3}[A-Z]?")
 FRAME_TO_JAMB_MM = 130.0
 WALL_AT_FRAME_MM = 60.0
@@ -1614,6 +1614,57 @@ def sliding_doors_inside(openings, words, *, mm_per_pt: float) -> None:
             o.update(opening_category="sliding_door", printed_width_mm=at[0], named_by=f"{at[0]:.0f}")
 
 
+
+SAME_LEAF_MM, MARK_ON_A_LEADER_MM = 15.0, 900.0
+
+
+def doors_by_the_mark_beside(openings, words, *, mm_per_pt: float) -> None:
+    """A gap read as glass with a door's number printed against it, and no window's, is a door; no swing is drawn in it, so it slides.
+
+    The same number printed again names the gap of the same size near it, where that print is led off to one side.
+    """
+    marks = []
+    for w in words or ():
+        tag = str(w[4]).strip().upper()
+        if _DOOR_TAG_RE.fullmatch(tag) or _WINDOW_TAG_RE.fullmatch(tag):
+            at = tuple(float(v) for v in w[:4])
+            if not any(t == tag and math.dist(at[:2], b[:2]) <= 2.0 for t, b in marks):
+                marks.append((tag, at))
+    bare = [o for o in openings if o["opening_category"] == "window" and not o.get("label")]
+    named, used = [], set()
+
+    def name(o, mark) -> None:
+        o.update(opening_category="sliding_door", label=mark[0], tag_bound=True, named_by=mark[0], evidence_basis="door_number_printed_beside_the_gap")
+        named.append((o, mark[0]))
+        used.add(mark)
+
+    def beside_a_swing(b) -> bool:
+        """The number stands level with a hinged door near it, which is the door it names."""
+        for k in openings:
+            d = k["bounds_pdf_pts"]
+            if k["opening_category"] not in ("door", "hinged_door") or k.get("label"):
+                continue
+            i = 0 if d[2] - d[0] >= d[3] - d[1] else 1
+            if d[i] <= (b[i] + b[i + 2]) / 2 <= d[i + 2] and max(d[1 - i] - b[3 - i], b[1 - i] - d[3 - i], 0.0) * mm_per_pt <= MARK_ON_A_LEADER_MM:
+                return True
+        return False
+
+    for o in bare:
+        on = [m for m in marks if _tag_sits_on(o, m[1])]
+        if len(on) == 1 and _DOOR_TAG_RE.fullmatch(on[0][0]) and not beside_a_swing(on[0][1]) and sum(1 for k in openings if _tag_sits_on(k, on[0][1])) == 1:
+            name(o, on[0])
+    wide = lambda o: float(o.get("gap_width_mm") or 0.0)
+    for first, tag in list(named):
+        for mark in marks:
+            if mark[0] != tag or mark in used or any(_tag_sits_on(k, mark[1]) for k in openings):
+                continue
+            off = lambda o, b=mark[1]: math.hypot(max(o["bounds_pdf_pts"][0] - b[2], b[0] - o["bounds_pdf_pts"][2], 0.0),
+                                                  max(o["bounds_pdf_pts"][1] - b[3], b[1] - o["bounds_pdf_pts"][3], 0.0)) * mm_per_pt
+            near = [o for o in bare if not o.get("label") and off(o) <= MARK_ON_A_LEADER_MM]
+            if len(near) == 1 and abs(wide(near[0]) - wide(first)) <= SAME_LEAF_MM:
+                name(near[0], mark)
+
+
 FEWEST_NATIVE_TAGS = 4
 LEAST_GLASS_SLIDER_MM = 1400.0
 
@@ -2362,6 +2413,7 @@ def detect_drawn_plan_openings(
                 o["opening_category"] = "sliding_door"              # tagged with the windows, sized "21-21SD"
         others = without_lift_cars(others, [*words, *tag_words], mm_per_pt=mm_per_pt)
         sliding_doors_inside(others, [*words, *tag_words], mm_per_pt=mm_per_pt)
+        doors_by_the_mark_beside([*(doors.get("openings") or ()), *others], [*words, *tag_words], mm_per_pt=mm_per_pt)
     for k, g in enumerate(others, 1):
         g["opening_id"] = f"gap-opening-{k:03d}"
     openings = list(doors.get("openings") or ()) + others
