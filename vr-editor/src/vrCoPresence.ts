@@ -78,6 +78,7 @@ export function buildClientJoinUrl(
   room: string,
   clientName: string,
   role: CoPresenceRole = "client",
+  access = "",
 ): string {
   const origin = baseOrigin.replace(/\/+$/, "");
   const params = new URLSearchParams();
@@ -85,6 +86,7 @@ export function buildClientJoinUrl(
   params.set("room", sanitizeRoomCode(room));
   params.set("role", role);
   if (clientName.trim()) params.set("name", clientName.trim());
+  if (access) params.set("access", access);
   return `${origin}/?${params.toString()}`;
 }
 
