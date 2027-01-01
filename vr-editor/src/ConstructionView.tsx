@@ -4,6 +4,7 @@ import type { ConstructionStage } from "./constructionStages";
 import { CONSTRUCTION_LAYERS } from "./constructionLayers";
 import type { LayerOverrides, LayerMode } from "./constructionLayers";
 import { CONSTRUCTION_REFERENCES, NCC_ADOPTION, NCC_REFERENCES } from "./constructionStandards";
+import { inAustralia, region as country } from "./region";
 import { AU_WIND_CLASSES, windClassSpec, type AuWindClass } from "./auFramingVisual";
 import type { AuComplianceReport } from "./auStandardsCompliance";
 
@@ -65,6 +66,7 @@ export function StandardsPanel({
     <summary>
       Australian standards{compliance ? ` · ${windClass} (${compliance.summary.pass} pass · ${compliance.summary.warn} check · ${compliance.summary.fail} fail)` : ""}
     </summary>
+    {!inAustralia()&&<p>These are Australian rules, for reference only. The framing shown follows them too. Use your own building code and engineer for {country().name}.</p>}
     <div className="standards-filters">
       <label>Jurisdiction
         <select value={region} onChange={event => setRegion(event.currentTarget.value)}>

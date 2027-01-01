@@ -3064,6 +3064,14 @@ def recalculate_takeoff_from_vr_draft(
     gst_pct: Optional[float] = None,
     published_vr_draft: Optional[Mapping[str, Any]] = None,
 ) -> dict[str, Any]:
+    """The live price of an edited house, in the money and at the tax of the country it was published for."""
+    from pb_region import region_of_costing, working_in
+    with working_in(region_of_costing(base_live_costing)):
+        return _recalculated(base_live_costing, edited_vr_draft, rate_overrides, margin_pct, gst_pct, published_vr_draft)
+
+
+def _recalculated(base_live_costing: Mapping[str, Any], edited_vr_draft: Mapping[str, Any], rate_overrides: Optional[Mapping[str, float]], margin_pct: Optional[float],
+                  gst_pct: Optional[float], published_vr_draft: Optional[Mapping[str, Any]]) -> dict[str, Any]:
     """Recalculate physical quantities and exact-cent AUD costing live from an edited vr-editor draft (T68 + AG20).
 
     The quantities measured off the plans stand. With the draft as it was published, each moves by what the edit added or took
@@ -3140,6 +3148,7 @@ def recalculate_takeoff_from_vr_draft(
         "priced_on_assumed_wall_height_mm": ASSUMED_3D_WALL_HEIGHT_MM if on_assumed_walls else None,
         "subtotal_ex_gst": float(sub_dec),
         "margin_amount": float(margin_amt),
+        "gst_pct": g_pct,
         "gst_amount": float(gst_amt),
         "grand_total_inc_gst": float(grand),
         "delta_ex_gst": round(float(sub_dec) - base_ex, 2),

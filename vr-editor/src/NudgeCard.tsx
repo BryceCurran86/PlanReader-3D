@@ -2,11 +2,13 @@ import type {CeilingDraft,PlacedWall} from "./buildPlacement";
 import type {WallAdditionOpening} from "./wallAdditionProtocol";
 import type {IndependentSlab} from "./independentSlabs";
 import type {PlanMarker} from "./axisMarkers";
+import {feetAndInches,region} from "./region";
 import {planLength} from "./buildPlacement";
 import {wallAssembly} from "./wallProfiles";
 export type NudgeDirection="left"|"right"|"forward"|"back"|"up"|"down";
 export type NudgeTarget={kind:"wall";wall:PlacedWall}|{kind:"ceiling";ceiling:CeilingDraft}|{kind:"slab";slab:IndependentSlab}|{kind:"opening";wall:PlacedWall;opening:WallAdditionOpening}|{kind:"item";id:string};
-const mm=(n:number)=>Math.round(n*1000).toLocaleString("en-AU");
+const mm=(n:number)=>region().feet?feetAndInches(n*1000):Math.round(n*1000).toLocaleString("en-AU");
+const STEPS:[number,string][]=[[10,"10"],[50,"50"],[100,"100"],[500,"500"]],STEPS_IN_FEET:[number,string][]=[[6.35,'1/4"'],[25.4,'1"'],[152.4,'6"'],[304.8,"1'"]];
 /** The two ends, named by where they sit on the plan. */
 export function wallEnds(wall:PlacedWall){
  const across=Math.abs(wall.end[0]-wall.start[0])>=Math.abs(wall.end[1]-wall.start[1]);
@@ -16,8 +18,8 @@ type Props={target:NudgeTarget|null;stepMm:number;onStep:(mm:number)=>void;onNud
  whole:boolean;joined:boolean;onWhole:(v:boolean)=>void;onJoined:(v:boolean)=>void;onGroup:()=>void;onSquare:()=>void;onDelete:()=>void;onFlip:(flip:"hinge"|"side")=>void;onMark:(m:PlanMarker|null)=>void;grouped:number};
 export function NudgeCard({target,stepMm,onStep,onNudge,onStretch,whole,joined,onWhole,onJoined,onGroup,onSquare,onDelete,onFlip,onMark,grouped}:Props){
  const wall=target?.kind==="wall"?target.wall:null;
- const title=!target?"Nothing picked":target.kind==="wall"?`Wall · ${mm(planLength(target.wall.start,target.wall.end))} long · ${mm(target.wall.heightM)} high · ${wallAssembly(target.wall.assembly).thicknessMm} thick`:
-  target.kind==="ceiling"?`Ceiling · ${mm(target.ceiling.heightM)} high`:target.kind==="slab"?`Slab · ${mm(target.slab.widthM)} × ${mm(target.slab.depthM)} · ${target.slab.thicknessMm} thick`:
+ const title=!target?"Nothing picked":target.kind==="wall"?`Wall · ${mm(planLength(target.wall.start,target.wall.end))} long · ${mm(target.wall.heightM)} high · ${mm(wallAssembly(target.wall.assembly).thicknessMm/1000)} thick`:
+  target.kind==="ceiling"?`Ceiling · ${mm(target.ceiling.heightM)} high`:target.kind==="slab"?`Slab · ${mm(target.slab.widthM)} × ${mm(target.slab.depthM)} · ${mm(target.slab.thicknessMm/1000)} thick`:
   target.kind==="opening"?`${target.opening.openingKind==="window"?"Window":target.opening.openingKind==="door"?"Door":"Opening"} · ${mm(target.opening.widthM)} × ${mm(target.opening.heightM)}`:"Fitting";
  // call the ends by where they sit on the plan, not by the order they were drawn
  const ends=wall?wallEnds(wall):[];
@@ -27,8 +29,8 @@ export function NudgeCard({target,stepMm,onStep,onNudge,onStretch,whole,joined,o
   <strong>{title}</strong>
   {!target&&<p>Click a wall, slab, door, window, ceiling or fitting. Then move it here, or with Ctrl and the arrow keys.</p>}
   <div className="nudge-row">
-   <label>Nudge by (mm)<input type="number" min={1} max={20000} step={1} value={stepMm||""} onChange={e=>onStep(Math.max(0,Math.min(20000,Math.round(e.currentTarget.valueAsNumber)||0)))}/></label>
-   {[10,50,100,500].map(v=><button key={v} type="button" aria-pressed={stepMm===v} onClick={()=>onStep(v)}>{v}</button>)}
+   <label>Nudge by (mm)<input type="number" min={1} max={20000} step={1} value={stepMm||""} onChange={e=>onStep(Math.max(0,Math.min(20000,(region().feet?e.currentTarget.valueAsNumber:Math.round(e.currentTarget.valueAsNumber))||0)))}/></label>
+   {(region().feet?STEPS_IN_FEET:STEPS).map(([v,name])=><button key={v} type="button" aria-pressed={stepMm===v} onClick={()=>onStep(v)}>{name}</button>)}
   </div>
   <div className="nudge-row">
    <div className="nudge-pad" role="group" aria-label="Nudge direction">{pad("forward","↑","up")}{pad("left","←","left")}{pad("right","→","right")}{pad("back","↓","down")}</div>

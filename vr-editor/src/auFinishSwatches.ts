@@ -4,6 +4,8 @@
  * Joinery & Flooring presets with indicative AUD upgrade deltas.
  */
 
+import { inAustralia, locale, region, sayPage } from "./region.ts";
+
 export interface FinishSwatch {
   id: string;
   category: "roof" | "wall" | "floor" | "cabinetry" | "benchtop";
@@ -66,6 +68,7 @@ export interface ClientSelectionRecord {
 }
 
 export function computeSelectionDeltaAud(sel: ClientSelectionRecord): number {
+  if (!inAustralia()) return 0;          // these are Australian prices
   return (
     (sel.roof?.deltaAud ?? 0) +
     (sel.wall?.deltaAud ?? 0) +
@@ -93,9 +96,9 @@ export function buildSelectionsScheduleHtml(params: {
   baseTotalIncGst: number;
   snapshotDataUrl?: string | null;
 }): string {
-  const today = new Date().toLocaleDateString("en-AU", { day: "2-digit", month: "short", year: "numeric" });
+  const today = new Date().toLocaleDateString(locale(), { day: "2-digit", month: "short", year: "numeric" });
   const delta = computeSelectionDeltaAud(params.selections);
-  const adjustedTotal = params.baseTotalIncGst + delta * 1.1;
+  const adjustedTotal = params.baseTotalIncGst + delta * (1 + region().taxPercent / 100);
   const rows: Array<{ area: string; swatch?: FinishSwatch }> = [
     { area: "Roof, Fascia & Gutters", swatch: params.selections.roof },
     { area: "Interior Wall Paint", swatch: params.selections.wall },
@@ -111,14 +114,14 @@ export function buildSelectionsScheduleHtml(params: {
         : "";
       return `<tr>
         <td><strong>${esc(r.area)}</strong></td>
-        <td>${s ? esc(s.brand) : "Standard Allowance"}</td>
+        <td>${s ? inAustralia() ? esc(s.brand) : "Colour match" : "Standard Allowance"}</td>
         <td>${chip}${s ? esc(s.label) : "Builder Standard"}</td>
-        <td style="text-align:right">${s && s.deltaAud > 0 ? `+$${s.deltaAud.toLocaleString("en-AU", { minimumFractionDigits: 2 })}` : "Included"}</td>
+        <td style="text-align:right">${s && s.deltaAud > 0 && inAustralia() ? `+$${s.deltaAud.toLocaleString("en-AU", { minimumFractionDigits: 2 })}` : "Included"}</td>
       </tr>`;
     })
     .join("\n");
 
-  return `<!doctype html>
+  return sayPage(`<!doctype html>
 <html lang="en-AU">
 <head>
 <meta charset="utf-8" />
@@ -167,5 +170,5 @@ export function buildSelectionsScheduleHtml(params: {
     <div class="sig">Builder Representative · ${esc(params.builderName || "Builder")} · ${esc(today)}</div>
   </div>
 </body>
-</html>`;
+</html>`);
 }

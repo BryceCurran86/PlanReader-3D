@@ -1,5 +1,6 @@
 import {useEffect,useRef,useState} from "react";
 import type {BuildAction,BuildState} from "./buildPlacement";
+import {locale,region} from "./region";
 import {parsePreciseCommand,previewPreciseCommand} from "./preciseCommands";
 type Recognition={lang:string;continuous:boolean;interimResults:boolean;onresult:((e:{results:ArrayLike<ArrayLike<{transcript:string}>>})=>void)|null;onerror:(()=>void)|null;onend:(()=>void)|null;start:()=>void;abort:()=>void};
 type SpeechWindow=Window & {SpeechRecognition?:new()=>Recognition;webkitSpeechRecognition?:new()=>Recognition};
@@ -15,7 +16,7 @@ export function PreciseCommandPanel({state,level,blocked,onAction}:{state:BuildS
   if(!speech||blocked||listening)return;
   if(!window.confirm("Use your browser's speech recognition? Audio may be processed by its speech service. Only recognised text will fill the command; no edit is applied automatically."))return;
   try{
-   const rec=new speech();recognition.current=rec;rec.lang="en-AU";rec.continuous=false;rec.interimResults=false;
+   const rec=new speech();recognition.current=rec;rec.lang=locale();rec.continuous=false;rec.interimResults=false;
    rec.onresult=e=>{setInput(e.results[0]?.[0]?.transcript??"");setStatus("Check the recognised command and preview before applying.");};
    rec.onerror=()=>{setStatus("Speech unavailable. Type your command instead.");setListening(false);};
    rec.onend=()=>{setListening(false);recognition.current=null;};
@@ -27,10 +28,10 @@ export function PreciseCommandPanel({state,level,blocked,onAction}:{state:BuildS
  <label>Draft object<select value={target} disabled={blocked} onChange={e=>{setTarget(e.currentTarget.value);setStatus("");}}><option value="">Select object</option>
  {walls.map((w,i)=><option key={w.proposalId} value={"wall:"+w.proposalId}>Wall {i+1} · {Math.round(Math.hypot(w.end[0]-w.start[0],w.end[1]-w.start[1])*1000)} mm</option>)}
  {ceilings.map((c,i)=><option key={c.proposalId} value={"ceiling:"+c.proposalId}>Ceiling {i+1} · {Math.round(c.heightM*1000)} mm high</option>)}</select></label>
- <label>Command<input value={input} maxLength={160} disabled={blocked} onChange={e=>{setInput(e.currentTarget.value);setStatus("");}} placeholder="Make this wall 2700 mm high"/></label>
+ <label>Command<input value={input} maxLength={160} disabled={blocked} onChange={e=>{setInput(e.currentTarget.value);setStatus("");}} placeholder={region().feet?"Make this wall 9 feet high":"Make this wall 2700 mm high"}/></label>
  <button type="button" disabled={!speech||blocked||listening} onClick={listen}>{listening?"Listening…":"Dictate command"}</button>
  {listening&&<button type="button" onClick={()=>recognition.current?.abort()}>Stop listening</button>}
- <p>Examples: set wall length to 4.2 metres; move wall x by 300 mm; make this ceiling 2700 mm high.</p>
+ <p>{region().feet?"Examples: set wall length to 14 feet 6 inches; move wall x by 1 foot; make this ceiling 9' high.":"Examples: set wall length to 4.2 metres; move wall x by 300 mm; make this ceiling 2700 mm high."}</p>
  {preview&&command?<p>Preview: {command.relative?"Shift":"Set"} {command.kind} {command.field} {command.relative?"by":"to"} {command.mm} mm. Undo restores the previous draft.</p>:input&&<p>No valid edit: select the correct object and use an explicit metric command that retains its openings.</p>}
  <button type="button" disabled={blocked||!preview||listening} onClick={()=>{if(preview){onAction(preview);setStatus("Draft edit submitted.");setInput("");}}}>Apply preview</button>
  {status&&<p role="status">{status}</p>}

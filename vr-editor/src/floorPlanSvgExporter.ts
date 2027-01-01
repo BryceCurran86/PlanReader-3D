@@ -3,6 +3,7 @@
  * Pure deterministic TypeScript — converts live VR Editor walls, openings,
  * room schedule & lot boundary into a print-ready scaled A3/A4 vector SVG.
  */
+import { drawnSize } from "./region.ts";
 import type { CeilingDraft, PlacedWall } from "./buildPlacement.ts";
 import { planLength } from "./buildPlacement.ts";
 import { swingLeafSpan } from "./localDoorMotion.ts";
@@ -114,7 +115,7 @@ export function buildDimensionedFloorPlanSvg(opts: {
     if (lenM >= 1.2) {
       const mx = (x1 + x2) / 2 + nx * 12;
       const my = (y1 + y2) / 2 + nz * 12;
-      elems.push(`<text x="${mx.toFixed(1)}" y="${my.toFixed(1)}" font-size="10" fill="#1e293b" text-anchor="middle">${Math.round(lenM * 1000)}</text>`);
+      elems.push(`<text x="${mx.toFixed(1)}" y="${my.toFixed(1)}" font-size="10" fill="#1e293b" text-anchor="middle">${drawnSize(lenM * 1000)}</text>`);
     }
   }
 

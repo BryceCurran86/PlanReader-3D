@@ -101,3 +101,20 @@ def test_quotes_and_accounts_follow_the_country():
 def test_the_country_comes_from_jobhub():
     bridge = types.SimpleNamespace(table_names=lambda: ["organization_settings"], query=lambda sql, params: [{"setting_value": "GB"}] if params == (4,) else [])
     assert R.company_region(bridge, 4).code == "GB" and R.company_region(bridge, 5) is None and R.company_region(None, 4) is None
+
+
+def test_a_published_house_carries_its_country_and_is_repriced_in_it(tmp_path):
+    import json
+    from pb_vr_local_suite_server import publish_workspace_to_local_vr
+    from pb_vr_ordered_geometry_exporter import recalculate_takeoff_from_vr_draft
+    scope = dict(workspaceId="w", projectId="p", documentId="d", revisionId="r", snapshotId="s", sourceSha256="a" * 64, modelRevision=1)
+    wall = {"proposalId": "1", "start": [0, 0], "end": [5, 0], "heightM": 2.4, "openings": [], "assembly": {"thicknessMm": 90}}
+    house = {"geometry": {"walls": [wall], "ceilings": []}}
+    for code in ("AU", "GB"):
+        R.set_region(R.region_for(code))
+        publish_workspace_to_local_vr("house-" + code.lower(), manifest={"scope": scope}, design_draft=house, workspaces_root=tmp_path)
+    R.set_region(R.AUSTRALIA)
+    assert "region" not in json.loads((tmp_path / "house-au" / "review_scene.json").read_text(encoding="utf-8")) and not (tmp_path / "house-au" / "base_costing.json").exists()
+    assert json.loads((tmp_path / "house-gb" / "review_scene.json").read_text(encoding="utf-8"))["region"] == {"code": "GB", "feet": False, "rooms": {}, "taxPercent": 20}
+    price = recalculate_takeoff_from_vr_draft(json.loads((tmp_path / "house-gb" / "base_costing.json").read_text(encoding="utf-8")), house)
+    assert price["gst_pct"] == 20 and price["grand_total_inc_gst"] == 0.0 and R.current() is R.AUSTRALIA

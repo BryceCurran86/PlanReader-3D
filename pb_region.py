@@ -71,6 +71,17 @@ def working_in(region: Region) -> Iterator[None]:
         _REGION.reset(token)
 
 
+def region_of_costing(costing: Mapping[str, Any]) -> Region:
+    """The country a saved price is for, by its money: no two share one."""
+    return next((r for r in REGIONS.values() if r.currency == costing.get("currency")), AUSTRALIA)
+
+
+def for_the_editor() -> Optional[dict[str, Any]]:
+    """What a published house tells the 3D editor about its country. Nothing for Australia, which is what the editor starts from."""
+    region = current()
+    return None if region.code == "AU" else {"code": region.code, "feet": region.feet, "rooms": dict(_ROOMS.get())}
+
+
 def show_rooms_of(report: Mapping[str, Any]) -> None:
     """Name the rooms as this report's plan does: the reading calls a closet a robe."""
     _ROOMS.set(dict(report.get("room_names_on_plan") or {}))
@@ -272,5 +283,5 @@ def install_wording(st: Any) -> None:
             _wrap(delta, name, True)
 
 
-__all__ = ["AUSTRALIA", "REGIONS", "Region", "company_region", "costing_in_local_units", "current", "heading", "install_wording", "local_row", "local_rows", "measure",
-           "metric_rate", "page_size", "rate", "region_for", "say", "set_region", "show_rooms_of", "starting_rate", "tax_rate", "working_in"]
+__all__ = ["AUSTRALIA", "REGIONS", "Region", "company_region", "costing_in_local_units", "current", "for_the_editor", "heading", "install_wording", "local_row", "local_rows", "measure",
+           "metric_rate", "page_size", "rate", "region_for", "region_of_costing", "say", "set_region", "show_rooms_of", "starting_rate", "tax_rate", "working_in"]
