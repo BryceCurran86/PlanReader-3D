@@ -1,0 +1,39 @@
+import fitz
+import pytest
+
+from pb_imperial_sheets import sheets_in_millimetres
+from pb_overseas_room_names import known_name, on_the_plan
+
+
+@pytest.mark.parametrize("label,country,known", [
+    ("CLOSET", "US", "ROBE"), ("Walk-in Closet", "US", "WIR"), ("W.I.C.", "CA", "WIR"), ("GREAT ROOM", "US", "LIVING"), ("UTILITY", "US", "LAUNDRY"), ("DEN", "CA", "STUDY"),
+    ("OWNER'S BATH", "US", "ENSUITE"), ("CLOSET 2", "US", "ROBE 2"), ("UTILITY ROOM", "GB", "LAUNDRY"), ("LANDING", "GB", "HALL"), ("Cloakroom", "GB", "POWDER"),
+    ("KITCHEN", "US", None), ("UTILITY TRENCH", "US", None), ("CLOSET", "AU", None), ("LANDING", None, None), ("UTILITY", "NZ", None), ("GARDEN", "US", None), ("DENVER", "US", None)])
+def test_the_name_the_reading_knows(label, country, known):
+    assert known_name(label, country) == known
+
+
+def test_the_customer_sees_the_plans_own_word():
+    assert on_the_plan("BED 1 / ROBE", {"ROBE": "CLOSET"}) == "BED 1 / CLOSET" and on_the_plan("WARDROBE", {"ROBE": "CLOSET"}) == "WARDROBE"
+
+
+def _sheet(*words):
+    doc = fitz.open()
+    page = doc.new_page()
+    for i, text in enumerate(words):
+        page.insert_text((60, 60 + 40 * i), text, fontsize=10)
+    return doc.tobytes()
+
+
+def test_a_british_set_changes_only_its_room_names_and_only_when_said_to_be_british():
+    source = _sheet("UTILITY", "3810", "SCALE 1:50", "9'-1\"")
+    assert sheets_in_millimetres(source) == (source, {}) and sheets_in_millimetres(source, "AU") == (source, {})
+    made, changed = sheets_in_millimetres(source, "GB")
+    assert changed == {0: {"sizes_written_in_mm": 0, "room_names": {"LAUNDRY": "UTILITY"}}}
+    said = fitz.open(stream=made, filetype="pdf")[0].get_text()
+    assert "LAUNDRY" in said and "3810" in said and "1:50" in said and "9'-1" in said
+
+
+def test_a_set_in_feet_has_american_rooms():
+    _made, changed = sheets_in_millimetres(_sheet("SCALE: 1/4\" = 1'-0\"", "CLOSET", "12'-6\""))
+    assert changed[0] == {"sizes_written_in_mm": 2, "room_names": {"ROBE": "CLOSET"}}

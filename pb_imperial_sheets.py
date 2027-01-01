@@ -159,21 +159,29 @@ def _write(page: Any, line: dict[str, Any], text: str) -> None:
     page.insert_text(start, text, fontname="helv", fontsize=size, morph=(start, fitz.Matrix(dx, -dy, dy, dx, 0, 0)))
 
 
-def sheets_in_millimetres(payload: bytes) -> tuple[bytes, dict[int, dict[str, int]]]:
-    """The document with the sizes on each feet-and-inches sheet written in millimetres, and how many on each. Other sheets are untouched."""
+def sheets_in_millimetres(payload: bytes, country: Optional[str] = None) -> tuple[bytes, dict[int, dict[str, Any]]]:
+    """The document with the sizes on each feet-and-inches sheet written in millimetres, and how many on each. Other sheets are untouched.
+
+    The room names of a set in feet, or of ``country`` where that is known, are written as the reading knows them; ``room_names`` says
+    what the plan calls each.
+    """
     import fitz
+
+    from pb_overseas_room_names import known_name
 
     changed: dict[int, dict[str, int]] = {}
     with fitz.open(stream=payload, filetype="pdf") as doc:
         sheets = {page.number: _lines(page) for page in doc}
         in_feet = {n for n, lines in sheets.items() if drawn_in_feet(line["text"] for line in lines)}
-        for page in doc if in_feet else ():
+        words_of = country if country in ("US", "CA", "GB") else "US" if in_feet else None
+        for page in doc if in_feet or words_of else ():
             lines = sheets[page.number]
             # the other sheets of the set are in feet too, unless they print a metric scale
-            if page.number not in in_feet and any(_METRIC_SCALE_RE.search(plain(line["text"])) for line in lines):
-                continue
+            metric = not in_feet or page.number not in in_feet and any(_METRIC_SCALE_RE.search(plain(line["text"])) for line in lines)
+            names = {id(line): now for line in lines if (now := known_name(line["text"], words_of))}
             callouts = page.number in in_feet and sum(_is_a_callout(line["text"]) for line in lines) >= FEWEST_CALLOUTS
-            again = [(line, new) for line in lines if (new := in_millimetres(line["text"], callouts=callouts)) != plain(line["text"])]
+            again = [(line, new) for line in lines if (new := names.get(id(line)) or (
+                plain(line["text"]) if metric else in_millimetres(line["text"], callouts=callouts))) != plain(line["text"])]
             if not again:
                 continue
             for line, _new in again:
@@ -183,7 +191,9 @@ def sheets_in_millimetres(payload: bytes) -> tuple[bytes, dict[int, dict[str, in
             page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE, graphics=fitz.PDF_REDACT_LINE_ART_NONE)
             for line, new in again:
                 _write(page, line, new)
-            changed[page.number] = {"sizes_written_in_mm": len(again)}
+            changed[page.number] = {"sizes_written_in_mm": len(again) - len(names)}
+            if names:
+                changed[page.number]["room_names"] = {names[id(line)]: " ".join(line["text"].split()).upper() for line, _new in again if id(line) in names}
         return (doc.tobytes(garbage=3, deflate=True), changed) if changed else (payload, changed)
 
 
@@ -198,6 +208,23 @@ def set_drawn_in_feet():
         yield
     finally:
         _IN_FEET.reset(token)
+
+
+_COUNTRY: ContextVar[Optional[str]] = ContextVar("country_of_the_plans", default=None)
+
+
+@contextmanager
+def plans_from(country: Optional[str]):
+    """While the plans of a job in ``country`` are read, for the room names used there."""
+    token = _COUNTRY.set(country)
+    try:
+        yield
+    finally:
+        _COUNTRY.reset(token)
+
+
+def country_of_the_plans() -> Optional[str]:
+    return _COUNTRY.get()
 
 
 def reading_feet() -> bool:
@@ -246,5 +273,5 @@ def feet_and_inches(mm: float, nearest: int = 16) -> str:
     return f"{sign}{feet}'-{said}\"" if feet else f'{sign}{said}"'
 
 
-__all__ = ["ScalePattern", "drawn_in_feet", "feet_and_inches", "in_millimetres", "length_mm", "reading_feet", "scale_ratio", "set_drawn_in_feet",
+__all__ = ["ScalePattern", "drawn_in_feet", "feet_and_inches", "in_millimetres", "length_mm", "plans_from", "reading_feet", "scale_ratio", "set_drawn_in_feet",
            "sheets_in_millimetres", "usual_scales"]

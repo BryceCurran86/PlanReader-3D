@@ -281,20 +281,24 @@ def _one_plan_at_a_time(source,report,*,progress=lambda stage:None):
 
 def _run_in_millimetres(source,*,expected_source_sha256=None,progress=lambda stage:None):
     """Sheets drawn in feet and inches are read from a temporary copy with the same sizes written in millimetres."""
-    from pb_imperial_sheets import set_drawn_in_feet, sheets_in_millimetres
+    from contextlib import nullcontext
+    from pb_imperial_sheets import country_of_the_plans, set_drawn_in_feet, sheets_in_millimetres
     from pb_sheet_orientation import with_original_digest
     from tempfile import TemporaryDirectory
     payload=Path(source).read_bytes(); digest=sha256(payload).hexdigest()
-    metric,changed=sheets_in_millimetres(payload)
+    metric,changed=sheets_in_millimetres(payload,country_of_the_plans())
+    in_feet=any(c['sizes_written_in_mm'] for c in changed.values())
     if not changed: return _run_with_the_plan_on_its_own(source,expected_source_sha256=expected_source_sha256,progress=progress)
     if expected_source_sha256 is not None and expected_source_sha256!=digest: raise ValueError('registered_source_digest_mismatch')
-    progress(f'Write the feet and inches on {len(changed)} sheet(s) in millimetres')
+    progress(f'Write the feet and inches on {len(changed)} sheet(s) in millimetres' if in_feet else f'Put the room names on {len(changed)} sheet(s) in known words')
     with TemporaryDirectory(prefix='feet-in-millimetres-') as folder:
         copy=Path(folder)/'millimetres.pdf'; copy.write_bytes(metric)
-        with set_drawn_in_feet(): report=_run_with_the_plan_on_its_own(copy,progress=progress)
+        with set_drawn_in_feet() if in_feet else nullcontext(): report=_run_with_the_plan_on_its_own(copy,progress=progress)
     copy_digest=sha256(metric).hexdigest(); report=with_original_digest(report,copy_digest,digest)
-    report['drawn_in_feet']={'basis':'printed_feet_and_inches_written_in_millimetres','metric_copy_sha256':copy_digest,
-                             'sheets':[{'page_index':n,**changed[n]} for n in sorted(changed)]}
+    names={known:said for n in sorted(changed) for known,said in changed[n].get('room_names',{}).items()}
+    if names: report['room_names_on_plan']=names
+    if in_feet: report['drawn_in_feet']={'basis':'printed_feet_and_inches_written_in_millimetres','metric_copy_sha256':copy_digest,
+                             'sheets':[{'page_index':n,'sizes_written_in_mm':changed[n]['sizes_written_in_mm']} for n in sorted(changed)]}
     return report
 
 
