@@ -127,6 +127,41 @@ def _clean_simple_ring_m(
     return None
 
 
+def _without_slopes_over_jogs(ring: list[tuple[float, float]], poly_m: Polygon, *, ox: float, oy: float, most_m: float = 0.20) -> list[tuple[float, float]]:
+    """A small jog left out of the outline must not tilt the wall: it runs straight, where most of it is drawn. One drawn on an angle stays so."""
+    drawn = [(float(x) - ox, float(y) - oy) for x, y in poly_m.exterior.coords]
+    pts, inside = [list(q) for q in ring], Polygon(ring).buffer(0)
+    for _ in range(4):
+        moved = False
+        for i in range(len(pts)):
+            a, b = pts[i], pts[(i + 1) % len(pts)]
+            k = 0 if abs(b[0] - a[0]) < abs(b[1] - a[1]) else 1
+            off, long = abs(a[k] - b[k]), abs(a[1 - k] - b[1 - k])
+            if not 0.0005 < off <= most_m or off > 0.09 * long:
+                continue
+            lo, hi = sorted((a[1 - k], b[1 - k]))
+            along: dict[float, float] = {}
+            for c, d in zip(drawn, drawn[1:]):
+                if abs(c[k] - d[k]) < 0.002 and min(abs(c[k] - a[k]), abs(c[k] - b[k])) <= most_m:
+                    share = min(hi, max(c[1 - k], d[1 - k])) - max(lo, min(c[1 - k], d[1 - k]))
+                    if share > 0.0:
+                        along[round(c[k], 3)] = along.get(round(c[k], 3), 0.0) + share
+            if sum(along.values()) < 0.8 * long:
+                continue
+            # of two runs much the same length the inner one is the wall: a ledge or a slab's edge is drawn outside it, never inside
+            much = [level for level, run in along.items() if run >= 0.6 * max(along.values())]
+            middle = (lo + hi) / 2.0
+            probe = [0.0, 0.0]
+            probe[1 - k], probe[k] = middle, max(a[k], b[k]) + 0.25
+            a[k] = b[k] = (max if inside.contains(Point(*probe)) else min)(much)
+            moved = True
+        if not moved:
+            break
+    out = [(round(x, 3), round(y, 3)) for x, y in pts]
+    was, now = Polygon(ring), Polygon(out)
+    return out if now.is_valid and abs(now.area - was.area) <= 0.03 * was.area and _ring_passes_vr_outline_area(out) else ring
+
+
 def _closest_simple_ring_m(poly_m: Polygon, *, ox: float, oy: float) -> list[tuple[float, float]] | None:
     """The outline the VR editor takes that keeps closest to the room: one straightened further leaves a gap along the walls, with no cornice there."""
     from shapely.affinity import translate
@@ -1462,7 +1497,7 @@ def _walls_inside_rooms(room_entries: Sequence[Mapping[str, Any]], internals: Se
         for line in _straight_runs(shape):
             body = LineString(line)
             along = 0 if line[0][1] == line[1][1] else 1
-            near = [w.buffer(0.30, cap_style=2) for w in (*have, *ring) if abs(w.coords[0][1 - along] - w.coords[-1][1 - along]) < 0.05]
+            near = [w.buffer(0.30, cap_style=2) for w in (*have, *ring) if abs(w.coords[0][1 - along] - w.coords[-1][1 - along]) < max(0.05, 0.02 * w.length)]
             if near and body.intersection(unary_union(near)).length > 0.3 * body.length or body.intersection(indoors).length < 0.9 * body.length:
                 continue
             out.append(tuple((round(q[0], 3), round(q[1], 3)) for q in line))
@@ -2389,6 +2424,7 @@ def build_vr_editable_design_from_ordered_geometry(
         further = env.buffer(OUTER_WALL_INSET_M - ext_thick / 2000.0, join_style=2)                  # a thicker wall's middle stands further in
         env = further if further.geom_type == "Polygon" and not further.is_empty else env
     ext_ring = _clean_simple_ring_m(env, ox=ox, oy=oy, simplify_tol_m=0.14, min_edge_m=0.22) if env is not None else None
+    ext_ring = _without_slopes_over_jogs(ext_ring, env, ox=ox, oy=oy) if ext_ring else ext_ring
     direct_cad_segs = page_result.get("structural_wall_segments_pdf_pts") or ()
     _res_rev = page_result.get("residential_review") if isinstance(page_result.get("residential_review"), Mapping) else {}
     source_fx = page_result.get("source_fixtures_and_electrical") or _res_rev.get("source_fixtures_and_electrical") or {}
