@@ -212,7 +212,7 @@ def apply(app: Any) -> None:
     app._pb_opening_deductions_v134_applied = True
     base_model_page = app.model_3d_page
 
-    def _model_page_with_openings(workspace, session_api_key="", ai_provider="OpenAI"):
+    def _model_page_with_openings(workspace, session_api_key="", ai_provider="Google Gemini"):
         with app.st.expander("Openings · choose what deducts from m²", expanded=True):
             opening_panel(app, workspace)
         return base_model_page(workspace, session_api_key, ai_provider)

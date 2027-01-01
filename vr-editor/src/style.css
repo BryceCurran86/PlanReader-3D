@@ -88,6 +88,14 @@ body { margin: 0; }
 }
 .viewer-empty h2 { font-size: clamp(21px, 4vw, 30px); margin: 0; }
 .viewer-empty p { color: #acc1ca; max-width: 30rem; line-height: 1.65; }
+body:has(.house-list) .part-inspector { display: none; }
+.house-list nav { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: .8rem; width: min(100%, 860px); margin-top: .6rem; }
+.house-list nav a {
+  display: grid; place-items: center; min-height: 68px; padding: .7rem 1rem; border-radius: 12px; overflow-wrap: anywhere;
+  border: 1px solid #2f7f78; background: #12383a; color: #ecfdf5; font-size: 19px; font-weight: 600; text-decoration: none;
+}
+.house-list nav a:hover, .house-list nav a:focus-visible { background: #0f766e; outline: 2px solid #5eead4; outline-offset: 2px; }
+.house-list nav a.house-starter { background: transparent; border-color: #3b5866; color: #b5cbd3; font-size: 16px; }
 .viewer-footer {
   display: flex; gap: .45rem 1rem; flex-wrap: wrap; justify-content: space-between;
   padding: .6rem 1rem; background: #15232a; color: #b5cbd3; font-size: 12px;

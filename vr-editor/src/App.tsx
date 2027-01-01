@@ -85,6 +85,8 @@ import {CeilingPolygonPanel} from "./CeilingPolygonPanel";
 import { LocalOutlinePanel } from "./LocalOutlinePanel";
 import {PreciseCommandPanel} from "./PreciseCommandPanel";
 import {localBuildingShell,DEFAULT_SHELL,skylightLayoutFits} from "./connectedDraftShell";
+import { HouseList } from "./HouseList";
+import { askedHouse, chooseHouse } from "./houseChooser";
 import {starterManifest,starterBuild,starterBounds,STARTER_SHELL} from "./starterHouse";
 import {starterFurnishings} from "./starterFurnishings";
 import {
@@ -246,6 +248,7 @@ export function App() {
   const [coPresenceDrawerOpen, setCoPresenceDrawerOpen] = useState(false);
   const [coPresencePeers, setCoPresencePeers] = useState<CoPresencePeer[]>([]);
   const [questHttpsOrigin, setQuestHttpsOrigin] = useState<string>("");
+  const [clientAccess, setClientAccess] = useState<string>("");
   const [coPresenceDraftRev, setCoPresenceDraftRev] = useState(1);
   const [roomsBulkOpen, setRoomsBulkOpen] = useState(false);
   const [selectedRoomIds, setSelectedRoomIds] = useState<string[]>([]);
@@ -305,6 +308,7 @@ export function App() {
   const [teleportMessage,setTeleportMessage] = useState<string|null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [houseList, setHouseList] = useState<{ houses: string[]; asked: string | null } | null>(null);
   const [authenticatedSource, setAuthenticatedSource] = useState(false);
   const pendingLoad = useRef<AbortController | null>(null);
   const latestManifest = useRef(manifest);
@@ -429,18 +433,37 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    const workspace = new URLSearchParams(window.location.search).get("workspace");
-    if (!workspace) {
-      const request=startLoad();finishLoad(request,starterManifest(),"starter");
-      return () => pendingLoad.current?.abort();
-    }
     const request = startLoad();
+    const readHouses = async (): Promise<string[] | null> => {
+      try {
+        const response = await fetch("/api/workspaces", {
+          credentials: "include", headers: { Accept: "application/json" },
+          signal: AbortSignal.any([request.signal, AbortSignal.timeout(8000)]),
+        });
+        const data = response.ok ? await response.json() as { workspaces?: unknown } : null;
+        return Array.isArray(data?.workspaces) ? data.workspaces.filter((h): h is string => typeof h === "string") : null;
+      } catch { return null; }
+    };
+    const showHouses = (houses: string[] | null, asked: string | null) => {
+      if (pendingLoad.current !== request || request.signal.aborted) return;
+      pendingLoad.current = null;
+      setBusy(false);
+      setHouseList({ houses: houses ?? [], asked });
+    };
     void (async () => {
+      const search = window.location.search;
+      const choice = chooseHouse(search, askedHouse(search).full ? null : await readHouses());
+      if (request.signal.aborted) return;
+      if (choice.kind === "starter") { finishLoad(request, starterManifest(), "starter"); return; }
+      if (choice.kind === "redirect") { window.location.replace(window.location.pathname + choice.search); return; }
+      if (choice.kind === "list") { showHouses(await readHouses(), choice.asked); return; }
+      const { workspace } = choice;
       try {
         const response = await fetch(`/api/editor/workspaces/${encodeURIComponent(workspace)}/manifest`, {
           credentials: "include", headers: { Accept: "application/json" },
           cache: "no-store", signal: request.signal,
         });
+        if (response.status === 404) { showHouses(await readHouses(), workspace); return; }
         if (!response.ok) {
           throw new Error(response.status === 401 || response.status === 403
             ? "Sign in to PlanReader to open this workspace, or open a local scene."
@@ -525,7 +548,8 @@ export function App() {
   useEffect(() => {
     void fetch("/api/health")
       .then(r => (r.ok ? r.json() : null))
-      .then((h: { quest_https_url?: string } | null) => {
+      .then((h: { quest_https_url?: string; client_access?: string } | null) => {
+        if (h?.client_access) setClientAccess(h.client_access);
         if (h?.quest_https_url) setQuestHttpsOrigin(h.quest_https_url);
       })
       .catch(() => {});
@@ -2103,7 +2127,7 @@ export function App() {
             onChange={e => {
               const slug = e.currentTarget.value;
               if (slug) {
-                window.location.href = `/?workspace=${encodeURIComponent(slug)}`;
+                window.location.href = `${window.location.pathname}?workspace=${encodeURIComponent(slug)}`;
               }
             }}
           >
@@ -2478,14 +2502,14 @@ export function App() {
           <button type="button" onClick={() => {
             const base = questHttpsOrigin || window.location.origin;
             const ws = manifest.scope.workspaceId || new URLSearchParams(window.location.search).get("workspace") || "";
-            const url = buildClientJoinUrl(base, ws, coPresenceRoomInput || ws || "HOUSE1", "Client 1", "client");
+            const url = buildClientJoinUrl(base, ws, coPresenceRoomInput || ws || "HOUSE1", "Client 1", "client", clientAccess);
             void navigator.clipboard?.writeText(url).catch(() => {});
             setToolMessage(`Copied Client 1 Quest 3 link: ${url}`);
           }}>Copy Client 1 Quest 3 Link</button>
           <button type="button" onClick={() => {
             const base = questHttpsOrigin || window.location.origin;
             const ws = manifest.scope.workspaceId || new URLSearchParams(window.location.search).get("workspace") || "";
-            const url = buildClientJoinUrl(base, ws, coPresenceRoomInput || ws || "HOUSE1", "Client 2", "client");
+            const url = buildClientJoinUrl(base, ws, coPresenceRoomInput || ws || "HOUSE1", "Client 2", "client", clientAccess);
             void navigator.clipboard?.writeText(url).catch(() => {});
             setToolMessage(`Copied Client 2 Quest 3 link: ${url}`);
           }}>Copy Client 2 Quest 3 Link</button>
@@ -2516,7 +2540,7 @@ export function App() {
             {(() => {
               const base = questHttpsOrigin || window.location.origin;
               const ws = manifest.scope.workspaceId || new URLSearchParams(window.location.search).get("workspace") || "";
-              const c1Url = buildClientJoinUrl(base, ws, coPresenceRoomInput || ws || "HOUSE1", "Client 1", "client");
+              const c1Url = buildClientJoinUrl(base, ws, coPresenceRoomInput || ws || "HOUSE1", "Client 1", "client", clientAccess);
               return (
                 <div style={{ display: "flex", alignItems: "center", gap: "10px", background: "#fff", color: "#0f172a", padding: "6px 10px", borderRadius: "8px" }}>
                   <img src={buildServerQrImageUrl(c1Url)} alt="Quest 3 Multi-VR Join QR Code" width={92} height={92} style={{ display: "block" }} />
@@ -2658,7 +2682,7 @@ export function App() {
             <span>{desktopNavMode === "navigate" ? "Drag to look around · click to pick · Shift and drag moves a wall" : "Drag moves walls and objects · click empty ground to look around"} · arrows turn · W A S D walk · Ctrl and arrows nudge · ? shows every key</span>
             <span>VR · trigger select/place · Multi-VR links Builder &amp; Clients</span>
           </div>
-        </> : <div className="viewer-empty">
+        </> : houseList ? <HouseList {...houseList} /> : <div className="viewer-empty">
           <h2>Open a scene to start</h2>
           <p>Choose a PlanReader scene JSON file or try the example plan.</p>
           <div className="empty-actions">

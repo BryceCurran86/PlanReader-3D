@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from pb_residential_ratebook_store import _connect, load_saved_ratebook
+from pb_data_dir import planreader_data_dir
 
 MAX_BYTES, MAX_ROWS = 5_000_000, 20_000
 MAX_RATE, MAX_PERCENT = 1_000_000.0, 100.0
@@ -44,7 +45,7 @@ def company_ratebook_path(scope: tuple[str, str, str] | None, *, base: Path | st
     if not scope or not str(scope[0]).strip():
         raise PermissionError("Sign in with a company login to use its ratebook")
     company = str(scope[0]).strip()
-    root = Path(base) if base is not None else Path(__file__).resolve().parent / "planreader_data" / "company_ratebooks"
+    root = Path(base) if base is not None else planreader_data_dir() / "company_ratebooks"
     root.mkdir(parents=True, exist_ok=True)
     path = root / (hashlib.sha256(json.dumps(["company", company]).encode()).hexdigest() + ".db")
     con = _connect(path)

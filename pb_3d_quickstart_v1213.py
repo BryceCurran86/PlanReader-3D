@@ -98,7 +98,7 @@ def refresh_zone_masses(app: Any, workspace_id: int) -> int:
     return count
 
 
-def quick_build_panel(app: Any, workspace: Dict[str, Any], session_api_key: str = "", ai_provider: str = "OpenAI") -> None:
+def quick_build_panel(app: Any, workspace: Dict[str, Any], session_api_key: str = "", ai_provider: str = "Google Gemini") -> None:
     workspace_id = int(workspace["id"])
     render_pages = _render_pages(app, workspace_id)
     zones = _calibrated_zones(app, workspace_id)
@@ -178,7 +178,7 @@ def apply(app: Any) -> None:
 
     base_model_page = app.model_3d_page
 
-    def _v1213_model_page(workspace, session_api_key="", ai_provider="OpenAI"):
+    def _v1213_model_page(workspace, session_api_key="", ai_provider="Google Gemini"):
         app.hero(workspace)
         tabs = app.st.tabs(["⚡ Quick 3D Build", "🎨 3D Surface Editor", "📐 Takeoff Studio", "🧰 Existing 3D Tools"])
         with tabs[0]:

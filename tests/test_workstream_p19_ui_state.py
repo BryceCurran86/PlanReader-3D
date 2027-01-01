@@ -157,7 +157,7 @@ def test_3d_surface_authority_target_row_selection(tmp_path):
              patch("streamlit.tabs", return_value=[MagicMock()]*6), patch("streamlit.expander", return_value=MagicMock()), \
              patch("streamlit.columns", side_effect=mock_columns), patch("streamlit.text_input"), patch("streamlit.warning"), patch("streamlit.caption"):
             try:
-                app.subscription_takeoff_page(workspace, "api-key", "OpenAI")
+                app.subscription_takeoff_page(workspace, "api-key", "Google Gemini")
             except Exception as exc:
                 assert exc is not None
 
