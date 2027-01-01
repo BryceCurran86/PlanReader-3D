@@ -165,6 +165,8 @@ def test_a_table_with_floor_all_round_it_is_no_cupboard():
     bed["area_m2"] -= 108 * 68 * 0.0004
     out = given([bed], table)
     assert [r["display_name"] for r in out] == ["BED 1"]
+    unnamed = {**bed, "role": "unclassified_enclosed_region", "labels": [], "display_name": "Unlabelled region"}
+    assert not [r for r in given([unnamed], table) if r["display_name"].startswith("CUPBOARD")]
 
 
 def door(x0, y0, x1, y1, n):

@@ -1407,6 +1407,8 @@ def floor_given_to_its_rooms(outer_wall, regions, words, drawings, openings, *, 
                 continue
             around = piece.buffer(330.0 * mm, join_style=2).difference(piece.buffer(200.0 * mm, join_style=2))
             host = next((k for k, room in enumerate(shapes) if not room.is_empty and around.intersection(room).area >= 0.97 * around.area), None)
+            if host is None and not printed and any(around.intersection(Polygon(s.exterior)).area >= 0.97 * around.area for s in nameless.values() if s.geom_type == "Polygon" and not s.is_empty):
+                continue
             if host is not None and not printed:                    # floor on every side: a table, and the floor runs on under it
                 room = shapes[host]
                 one = Polygon(room.exterior, [h for h in room.interiors if not Polygon(h).buffer(gap).contains(piece)])
