@@ -156,3 +156,12 @@ def test_unnamed_floor_reached_only_through_an_open_passage_is_part_of_the_room_
     (joined,) = read("open_passage")
     assert abs(joined["area_m2"] - (32.0 + 15.04 + 0.1)) < 0.2                             # both floors and the threshold, not the wall between
     assert read("door")[0]["area_m2"] < 32.1                                               # a door closes a room of its own: left for review
+
+
+def test_a_table_with_floor_all_round_it_is_no_cupboard():
+    table = [line(150, 100, 250, 100), line(250, 100, 250, 160), line(250, 160, 150, 160), line(150, 160, 150, 100)]
+    table += [line(147, 97, 253, 97), line(253, 97, 253, 163), line(253, 163, 147, 163), line(147, 163, 147, 97)]
+    bed = {**room(0, 0, 400, 300), "interior_hole_rings_pdf_pts": [[[146, 96], [254, 96], [254, 164], [146, 164]]]}
+    bed["area_m2"] -= 108 * 68 * 0.0004
+    out = given([bed], table)
+    assert [r["display_name"] for r in out] == ["BED 1"]

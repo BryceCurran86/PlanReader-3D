@@ -80,3 +80,49 @@ def test_a_breakfast_bar_along_a_bench_is_not_a_wall_and_the_wall_behind_a_bench
     assert without_breakfast_bars([dict(bar, thickness_mm=110.0)], ROOMS, [bench], MM) == [dict(bar, thickness_mm=110.0)]
     side = {"kind": "kitchen_bench", "source": "drawn", "bounds_pt": pt(5400, 1000, 6000, 4000)}
     assert without_breakfast_bars([behind], ROOMS, [side], MM) == [behind]
+
+
+HALL = [room(0, 0, 6000, 2400), room(0, 2510, 2400, 5000), room(2510, 2510, 6000, 5000), room(6110, 0, 9000, 2400), room(6110, 2510, 9000, 5000)]
+PARTITIONS = [seg(-55, 2455, 6055, 2455), seg(2455, 2510, 2455, 5000), seg(6055, 0, 6055, 2400), seg(6055, 2510, 6055, 5000), seg(6110, 2455, 9055, 2455)]
+
+
+def _drawn(walls, filled=False, width=1.2):
+    """Walls as the plan draws them, filled in or as two heavy lines."""
+    def draw(p):
+        for w in walls:
+            (x0, y0), (x1, y1) = ([v * MM for v in w[k]] for k in ("start", "end"))
+            r = fitz.Rect(*pt(min(x0, x1) - 55 * (x0 == x1), min(y0, y1) - 55 * (y0 == y1), max(x0, x1) + 55 * (x0 == x1), max(y0, y1) + 55 * (y0 == y1)))
+            p.draw_rect(r, fill=(.5, .5, .5) if filled else None, color=(0, 0, 0), width=width)
+    return page(draw)
+
+
+def test_an_empty_strip_in_a_room_is_furniture_where_the_plan_fills_its_walls_in():
+    couch, nib = seg(1000, 1000, 2000, 1000), seg(4000, 0, 4000, 900)
+    drawings = [*_drawn([*PARTITIONS, nib], filled=True), *_drawn([couch])]
+    assert without_furniture([*PARTITIONS, nib, couch], HALL, None, MM, drawings) == [*PARTITIONS, nib]
+
+
+def test_a_strip_in_a_much_lighter_pen_is_furniture_where_walls_are_left_empty():
+    couch, nib = seg(1000, 1000, 2000, 1000), seg(4000, 0, 4000, 900)
+    drawings = [*_drawn([*PARTITIONS, nib]), *_drawn([couch], width=0.3)]
+    assert without_furniture([*PARTITIONS, nib, couch], HALL, None, MM, drawings) == [*PARTITIONS, nib]
+
+
+def test_the_low_wall_of_a_stair_is_a_wall_though_it_is_left_empty():
+    low = seg(1000, 800, 3600, 800)
+    treads = page(lambda p: [line(p, x, 855, x, 1800) for x in range(1000, 3600, 250)])
+    drawings = [*_drawn(PARTITIONS, filled=True), *_drawn([low], width=0.5)]
+    assert low not in without_furniture([*PARTITIONS, low], HALL, None, MM, drawings)
+    assert low in without_furniture([*PARTITIONS, low], HALL, None, MM, [*drawings, *treads])
+
+
+def test_walls_filled_in_one_go_are_each_filled():
+    def draw(p):
+        shape = p.new_shape()
+        for r in ((0, 100, 1000, 200), (3000, 3000, 3110, 4000)):
+            shape.draw_rect(fitz.Rect(*pt(*r)))
+        shape.finish(fill=(.5, .5, .5), color=None)
+        shape.commit()
+    from pb_residential_wall_segments import _solid_shapes
+    got = _solid_shapes(page(draw), MM)
+    assert abs(sum(q.area for q in got) * MM * MM - (1000 * 100 + 110 * 1000)) < 3000

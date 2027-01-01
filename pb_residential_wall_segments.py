@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
+from statistics import median
 from typing import Any
 
 from shapely import STRtree
@@ -23,6 +24,7 @@ FREE_MM = 250.0                   # an end nearer a wall than this meets it
 THIN_MM = 76.0                    # a stud and nothing on it
 SHORTEST_LEFT_MM = 250.0
 SOLID_SHARE = 0.6                 # a plan that fills its walls in does not draw one in outline
+LIGHT_PEN = 0.6                   # of the lightest pen the plan draws its partitions in
 
 
 def _cut(lo: float, hi: float, cuts: Sequence[tuple[float, float]]) -> list[tuple[float, float]]:
@@ -53,15 +55,20 @@ def _solid_shapes(drawings: Sequence[Mapping[str, Any]], mm_per_pt: float) -> li
         fill, r = d.get("fill"), d.get("rect")
         if not fill or r is None or max(fill) > 0.75 or max(fill) - min(fill) > 0.06 or min(r[2] - r[0], r[3] - r[1]) * mm_per_pt < 40.0:
             continue
-        points: list[tuple[float, float]] = []
+        rings: list[list[tuple[float, float]]] = [[]]
         for it in d.get("items") or ():
-            if it[0] == "l":
-                points += [(float(q[0]), float(q[1])) for q in it[1:3]]
+            if it[0] in ("l", "c"):
+                a, b = ((float(q[0]), float(q[1])) for q in (it[1], it[-1]))
+                if rings[-1] and math.dist(rings[-1][-1], a) > 0.01:          # the next of several shapes filled in one go
+                    rings.append([])
+                rings[-1] += [a, b]
             elif it[0] == "re":
                 q = it[1]
                 out.append(Polygon([(q[0], q[1]), (q[2], q[1]), (q[2], q[3]), (q[0], q[3])]).buffer(0))
-        if len(points) >= 4:
-            out.append(Polygon(points).buffer(0))
+        whole = Polygon()
+        for shape in sorted((Polygon(ring).buffer(0) for ring in rings if len(ring) >= 4), key=lambda q: -q.area):
+            whole = whole.difference(shape) if whole.contains(shape) else whole.union(shape)          # one inside another is a hole in it
+        out.append(whole)
     return [q for q in out if not q.is_empty]
 
 
@@ -122,6 +129,114 @@ def without_beams(segments: Sequence[Mapping[str, Any]], drawings: Sequence[Mapp
     return out
 
 
+def _pen_of(line: LineString, inked: Sequence[tuple[LineString, float]], tree: STRtree, mm_per_pt: float) -> float:
+    """How heavy the lighter of a strip's two faces is drawn, its width and its darkness together; 0 when a face is not drawn along most of it."""
+    (ax, ay), (bx, by) = line.coords[0], line.coords[-1]
+    long = line.length
+    ux, uy = (bx - ax) / long, (by - ay) / long
+    faces: dict[bool, list[tuple[float, float]]] = {True: [], False: []}
+    for i in tree.query(line.buffer(230.0 / mm_per_pt, cap_style=2)):
+        drawn, weight = inked[int(i)]
+        ends = [(x - ax, y - ay) for x, y in (drawn.coords[0], drawn.coords[-1])]
+        off = [y * ux - x * uy for x, y in ends]
+        if abs(off[0] - off[1]) * mm_per_pt > 12.0 or abs(off[0]) * mm_per_pt > 230.0:
+            continue
+        lo, hi = sorted(x * ux + y * uy for x, y in ends)
+        if min(hi, long) > max(lo, 0.0):
+            faces[off[0] >= 0.0].append((weight, (min(hi, long) - max(lo, 0.0)) / long))
+    return min(max((w for w, _ in face if sum(c for v, c in face if v >= 0.95 * w) >= 0.5), default=0.0) for face in faces.values())
+
+
+def _unlike_the_walls(lines: Sequence[LineString], doubtful: Sequence[bool], parting: Sequence[bool], outer: Sequence[LineString],
+                      drawings: Sequence[Mapping[str, Any]], mm_per_pt: float) -> list[bool]:
+    """Strips inside one room that are not drawn as this plan draws the walls between its rooms: left empty where those are filled in,
+    or in a much lighter pen; or with a face missing, in a group that reaches no wall, as a table's edges are."""
+    none = [False] * len(lines)
+    between = [line for line, p in zip(lines, parting) if p]
+    total = sum(line.length for line in between)
+    if not any(doubtful) or len(between) < 5:
+        return none
+    solid = _solid_shapes(drawings, mm_per_pt)
+    shapes = STRtree(solid) if solid else None
+
+    def filled(line: LineString, off: float = 20.0) -> float:
+        near = [solid[int(i)] for i in shapes.query(line.buffer(off / mm_per_pt))] if shapes else []
+        return unary_union(near).buffer(off / mm_per_pt).intersection(line).length / line.length if near else 0.0
+
+    inked: list[tuple[LineString, float]] = []
+    for d in drawings:
+        colour = d.get("color")
+        if not colour:
+            continue
+        weight = float(d.get("width") or 0.0) * (1.0 - 0.7 * sum(colour) / len(colour))
+        for it in d.get("items") or ():
+            if it[0] == "l":
+                edges = [(it[1], it[2])]
+            elif it[0] == "re":
+                x0, y0, x1, y1 = it[1][0], it[1][1], it[1][2], it[1][3]
+                edges = [((x0, y0), (x1, y0)), ((x1, y0), (x1, y1)), ((x1, y1), (x0, y1)), ((x0, y1), (x0, y0))]
+            else:
+                continue
+            inked += [(LineString([(float(a[0]), float(a[1])), (float(b[0]), float(b[1]))]), weight) for a, b in edges
+                      if math.dist((a[0], a[1]), (b[0], b[1])) * mm_per_pt >= 60.0]
+    tree = STRtree([line for line, _ in inked])
+    reach = FREE_MM / mm_per_pt
+    if sum(line.length for line in between if filled(line) >= 0.5) >= 0.55 * total:
+        unlike = [d and filled(line) < 0.45 and filled(line, 48.0) < 0.9 for line, d in zip(lines, doubtful)]
+        usual = median([_pen_of(line, inked, tree, mm_per_pt) for line in between])
+        meets = lambda n, q: (any(w.distance(Point(*q)) <= reach for m, w in enumerate([*lines, *outer]) if m != n)
+                              or (shapes is not None and len(shapes.query(Point(*q).buffer(60.0 / mm_per_pt), predicate="intersects")) > 0))
+        steps = [(line, w) for line, w in inked if 600.0 <= line.length * mm_per_pt <= 2200.0]
+        treads = STRtree([line for line, _ in steps]) if steps else None
+
+        def beside_a_stair(line: LineString) -> bool:
+            """Six treads or more end on it: the low wall or the balustrade of a flight."""
+            (ax, ay), (bx, by) = line.coords[0], line.coords[-1]
+            ux, uy = (bx - ax) / line.length, (by - ay) / line.length
+            at = set()
+            for k in treads.query(line.buffer(130.0 / mm_per_pt, cap_style=2)) if treads else ():
+                ends = [(x - ax, y - ay) for x, y in (steps[int(k)][0].coords[0], steps[int(k)][0].coords[-1])]
+                along = [x * ux + y * uy for x, y in ends]
+                off = sorted(abs(y * ux - x * uy) * mm_per_pt for x, y in ends)
+                if abs(along[0] - along[1]) * mm_per_pt <= 15.0 and off[0] <= 130.0 and off[1] >= 600.0:
+                    at.add(round(along[0] * mm_per_pt / 20.0))
+            rows = sorted(at)
+            return sum(200.0 <= (q - p) * 20.0 <= 360.0 for p, q in zip(rows, rows[1:])) >= 5
+
+        def still_a_wall(n: int, line: LineString) -> bool:
+            """One left empty, or broken by a wide opening, from wall to wall in the walls' own pen or with a solid stub at an end."""
+            if line.length * mm_per_pt < 1500.0:
+                return False
+            if beside_a_stair(line):
+                return True
+            return all(meets(n, q) for q in (line.coords[0], line.coords[-1])) and (
+                filled(line) >= 0.08 or (usual > 0.0 and _pen_of(line, inked, tree, mm_per_pt) >= 0.95 * usual))
+
+        return [u and not still_a_wall(n, line) for n, (u, line) in enumerate(zip(unlike, lines))]
+    if not inked:
+        return none
+    pens = sorted(((_pen_of(line, inked, tree, mm_per_pt), line.length) for line in between), reverse=True)
+    lightest, seen = 0.0, 0.0
+    for weight, long in pens:                      # the pen that nine tenths of the partitions are drawn in, or heavier
+        lightest, seen = weight, seen + long
+        if seen >= 0.85 * total:
+            break
+    if lightest <= 0.0:
+        return none
+    firm = [line for line, d in zip(lines, doubtful) if not d] + list(outer)
+    linked = {i for i, d in enumerate(doubtful) if d and any(w.distance(lines[i]) <= reach for w in firm)}
+    grown = True
+    while grown:
+        more = {i for i, d in enumerate(doubtful) if d and i not in linked and any(lines[j].distance(lines[i]) <= reach for j in linked)}
+        linked |= more
+        grown = bool(more)
+    out = []
+    for i, (line, d) in enumerate(zip(lines, doubtful)):
+        weight = _pen_of(line, inked, tree, mm_per_pt) if d else 0.0
+        out.append(d and (0.0 < weight < LIGHT_PEN * lightest or (weight == 0.0 and i not in linked)))
+    return out
+
+
 def without_furniture(segments: Sequence[Mapping[str, Any]], regions: Sequence[Mapping[str, Any]], envelope: Mapping[str, Any] | None,
                       mm_per_pt: float, drawings: Sequence[Mapping[str, Any]] = ()) -> list[dict[str, Any]]:
     """The wall lines without the strips that part no rooms, are of a thickness the plan hardly uses, and reach no wall or are thinner than a stud wall."""
@@ -133,6 +248,13 @@ def without_furniture(segments: Sequence[Mapping[str, Any]], regions: Sequence[M
     ring = (envelope or {}).get("outer_ring_pdf_pts") or ()
     outer = [LineString([*ring, ring[0]])] if len(ring) >= 4 else []
     off = BESIDE_MM / mm_per_pt
+
+    def parts_rooms(s: Mapping[str, Any]) -> bool:
+        (ax, ay), (bx, by) = s["start"], s["end"]
+        long = math.dist((ax, ay), (bx, by)) or 1.0
+        nx, ny, x, y = -(by - ay) / long * off, (bx - ax) / long * off, (ax + bx) / 2.0, (ay + by) / 2.0
+        a, b = (next((n for n, q in enumerate(rooms) if q.contains(Point(x + w * nx, y + w * ny))), None) for w in (1, -1))
+        return long * mm_per_pt >= 400.0 and None not in (a, b) and a != b
 
     def one_room(s: Mapping[str, Any]) -> bool:
         (ax, ay), (bx, by) = s["start"], s["end"]
@@ -147,7 +269,12 @@ def without_furniture(segments: Sequence[Mapping[str, Any]], regions: Sequence[M
 
     thick = [float(s.get("main_thickness_mm") or s["thickness_mm"]) for s in segments]
     rare = [sum(line.length for line, t in zip(lines, thick) if abs(t - mine) <= 12.0) < RARE_SHARE * total for mine in thick]
-    suspect = [r and one_room(s) for r, s in zip(rare, segments)]
+    inside = [one_room(s) for s in segments]
+    if drawings and any(inside):
+        unlike = _unlike_the_walls(lines, inside, [parts_rooms(s) for s in segments], outer, drawings, mm_per_pt)
+        keep = [n for n, u in enumerate(unlike) if not u]
+        segments, lines, thick, rare, inside = ([v[n] for n in keep] for v in (segments, lines, thick, rare, inside))
+    suspect = [r and one for r, one in zip(rare, inside)]
     all_solid = False
     if any(suspect) and drawings and (solid := _solid_shapes(drawings, mm_per_pt)):
         tree = STRtree(solid)

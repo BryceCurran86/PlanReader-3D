@@ -1397,6 +1397,16 @@ def floor_given_to_its_rooms(outer_wall, regions, words, drawings, openings, *, 
                                          and piece.contains(Point((float(w[0]) + float(w[2])) / 2.0, (float(w[1]) + float(w[3])) / 2.0))))
             if piece.area * m2 > MAX_CUPBOARD_M2 and printed in ([], ["FRIDGE SPACE"]):       # FR on a floor that size is a fire rating
                 continue
+            around = piece.buffer(330.0 * mm, join_style=2).difference(piece.buffer(200.0 * mm, join_style=2))
+            host = next((k for k, room in enumerate(shapes) if not room.is_empty and around.intersection(room).area >= 0.97 * around.area), None)
+            if host is not None and not printed:                    # floor on every side: a table, and the floor runs on under it
+                room = shapes[host]
+                one = Polygon(room.exterior, [h for h in room.interiors if not Polygon(h).buffer(gap).contains(piece)])
+                if one.area > room.area:
+                    shapes[host] = one
+                    out[host].update(area_m2=round(one.area * m2, 3), polygon_pdf_pts=[[round(x, 3), round(y, 3)] for x, y in one.exterior.coords[:-1]],
+                                     interior_hole_rings_pdf_pts=[[[round(x, 3), round(y, 3)] for x, y in h.coords[:-1]] for h in one.interiors])
+                continue
             made += 1
             name = " / ".join(printed) or "CUPBOARD (no name on plan)"
             shapes.append(piece)

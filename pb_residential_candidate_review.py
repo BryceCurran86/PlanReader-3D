@@ -703,6 +703,11 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         plan_mm = float(result.get("mm_per_pt") or scale)
         try:
             with fitz.open(source) as _plan_doc:
+                if result.get("structural_wall_segments_pdf_pts"):           # looked at again now that the rooms are settled: what stands inside one may be its furniture
+                    from pb_residential_wall_segments import without_furniture
+                    from pb_shared_native_vector_inventory import shared_native_drawings
+                    result["structural_wall_segments_pdf_pts"] = without_furniture(
+                        result["structural_wall_segments_pdf_pts"], rooms_read, result.get("exterior_wall_envelope"), plan_mm, shared_native_drawings(_plan_doc[page_index]))
                 fixtures_on_plan = fixtures_drawn_on(_plan_doc[page_index], rooms_read, plan_mm, result.get("structural_wall_segments_pdf_pts"), result.get("ocr_words"))
         except Exception:
             logging.getLogger(__name__).exception("the fittings drawn on sheet %s were not read", page_index + 1)

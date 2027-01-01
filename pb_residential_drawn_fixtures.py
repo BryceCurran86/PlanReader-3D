@@ -1542,7 +1542,9 @@ def drawn_fixtures(drawings: Sequence[Mapping[str, Any]], regions: Sequence[Mapp
     trays += apart(_ringed_trays(shapes, plan, mm), trays)
     trays += apart(_named_trays(words, plan, mm), trays)                                   # its name alone, only where no tray was drawn
     trays += apart(_screened_showers(strokes, plan, [*taken, *(box(*t["b"]) for t in toilets), *(box(*s["b"]) for s in bowls)], mm, trays), trays)
-    trays += apart(_grated_showers(strokes, plan, [*taken, *(box(*t["b"]) for t in toilets)], mm), trays)
+    grated = apart(_grated_showers(strokes, plan, [*taken, *(box(*t["b"]) for t in toilets)], mm), trays)
+    trays += grated
+    bowls = [s for s in bowls if not any(box(*b).distance(s["poly"].centroid) * mm <= 250.0 for b in grated)]          # its mixer is no basin
     for b in trays:
         room = plan.room_at((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0)
         if not WET_RE.search(room):
