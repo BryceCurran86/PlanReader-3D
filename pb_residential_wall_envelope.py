@@ -124,6 +124,24 @@ DOOR_REACH_MM = 120.0
 MAX_ROOM_M2 = 150.0
 
 
+_STAIR_ALONE_RE = re.compile(r"\s*(?:STAIRS?|STAIRWELL|STAIRCASE|LIFT|RISER|VOID)\b.*", re.IGNORECASE)
+
+
+def not_round_a_stair_alone(envelope: Mapping[str, Any], regions: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """The outline, unless a stair is all it holds: that is the stair's own wall, and the floor it stands on is still to be found."""
+    from shapely.geometry import Polygon
+
+    shape = outline_shape(envelope) if envelope.get("status") == "CANDIDATE" else None
+    if shape is None:
+        return dict(envelope)
+    rooms = [(str(r.get("display_name") or ""), Polygon(r["polygon_pdf_pts"]).buffer(0)) for r in regions if len(r.get("polygon_pdf_pts") or ()) >= 3]
+    held = [(name, room.intersection(shape).area) for name, room in rooms if room.area and room.intersection(shape).area >= 0.5 * room.area]
+    if not held or not all(_STAIR_ALONE_RE.fullmatch(name) for name, _a in held) or sum(a for _n, a in held) < 0.5 * shape.area:
+        return dict(envelope)
+    return {k: v for k, v in dict(envelope, status="ABSTAINED", reason="goes_round_a_stair_alone").items()
+            if k not in ("outer_ring_pdf_pts", "other_outer_rings_pdf_pts", "perimeter_m", "footprint_area_m2", "bbox_m")}
+
+
 def outline_shape(envelope: Mapping[str, Any] | None):
     """The ground the traced outer wall goes round, or None. A sheet with two storeys or a separate building on it has more than one outline."""
     from shapely.geometry import Polygon
