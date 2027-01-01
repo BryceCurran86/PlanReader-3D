@@ -5,7 +5,8 @@ import {openingFits,planLength,wallHeightAt} from "./buildPlacement.ts";
 import {wallAssembly,isExteriorBoundaryWall} from "./wallProfiles.ts";
 import {localBuildingShell} from "./connectedDraftShell.ts";
 import type {DraftShell,ShellSettings} from "./connectedDraftShell.ts";
-import {DEFAULT_ROOF_OPTIONS} from "./roofPresentation.ts";
+import {DEFAULT_ROOF_OPTIONS,roofSkinAndGables} from "./roofPresentation.ts";
+import {lowerRoofDeck} from "./roofEdgeTrim.ts";
 import {localDesignElevations} from "./designStoreys.ts";
 import {slabCorners} from "./independentSlabs.ts";
 import type {IndependentSlab} from "./independentSlabs.ts";
@@ -50,6 +51,15 @@ export function sheetEdges(triangles:readonly V[][]):{a:V;b:V}[]{
 }
 const threes=(v:readonly (readonly number[])[],y:number):V[][]=>{const out:V[][]=[];for(let i=0;i+2<v.length;i+=3)out.push([lift(v[i],y),lift(v[i+1],y),lift(v[i+2],y)]);return out;};
 
+/** The upright pieces that close a roof down to the walls, as the 3D view draws them. */
+function closing(shell:DraftShell|null):(readonly (readonly number[])[])[]{
+ if(!shell)return [];
+ if(shell.gableDrafts?.length)return shell.gableDrafts.map(g=>g.vertices);
+ const own=shell.surfaces.some(s=>s.kind==="roof"&&roofSkinAndGables(s.vertices).gables.length);
+ return [...(own?[]:(shell.gableCandidates??[]).map(g=>g.vertices)),...(shell.gableInfill?.length?[shell.gableInfill]:[])];
+}
+const floorTop=(shell?:DraftShell|null)=>(shell?.surfaces??[]).filter(s=>s.kind==="floor").flatMap(s=>s.vertices).filter((_,i,all)=>all.slice(i-i%3,i-i%3+3).every(v=>v[1]>0));
+
 /** The house as it stands in the editor: each storey at its height, the roof on the ones with nothing built over them. */
 export function houseOf(sourceLevels:readonly string[],build:Pick<BuildState,"walls"|"ceilings"|"designStoreys">,settings:ShellSettings,slabs:readonly IndependentSlab[]):House{
  const heights=localDesignElevations(sourceLevels,build);
@@ -59,12 +69,18 @@ export function houseOf(sourceLevels:readonly string[],build:Pick<BuildState,"wa
   const own=(settings.roofOptions?.sections??[]).filter(s=>s.levelId===id);
   const shell=walls.length?localBuildingShell(walls,ceilings,covered?{...settings,roof:"off",roofOptions:own.length?{...settings.roofOptions!,sections:own}:undefined}:settings):null;
   const meshes=shell?.roofUnion?.meshes??[],plain=(shell?.surfaces??[]).filter(s=>s.kind==="roof");
-  const roof=[...(meshes.length?meshes.flatMap(m=>threes(m.vertices,y)):plain.flatMap(s=>threes(s.vertices,y))),...(shell?.gableDrafts??[]).flatMap(g=>threes(g.vertices,y))];
+  const roof=[...(meshes.length?meshes.flatMap(m=>threes(m.vertices,y)):plain.flatMap(s=>threes(s.vertices,y))),...closing(shell).flatMap(v=>threes(v,y))];
   const joins=(shell?.roofUnion?.joins??[]).filter(j=>j.kind!=="seam").map(j=>({a:lift(j.a,y),b:lift(j.b,y),kind:j.kind as string}));
-  const edges=joins.length?[...joins,...meshEdges((shell?.gableDrafts??[]).flatMap(g=>threes(g.vertices,y))).map(e=>({...e,kind:"gable"}))]:meshEdges(roof).map(e=>({...e,kind:"edge"}));
+  const edges=joins.length?[...joins,...meshEdges(closing(shell).flatMap(v=>threes(v,y))).map(e=>({...e,kind:"gable"}))]:meshEdges(roof).map(e=>({...e,kind:"edge"}));
   const floors=(shell?.surfaces??[]).filter(f=>f.kind==="floor").flatMap(f=>threes(f.vertices,y)),top=Math.max(...floors.flat().map(v=>v[1]));
   return {id,y,walls,ceilings,shell,roof,edges,ends:meshes.flatMap(m=>sheetEdges(threes(m.vertices,y))),floor:sheetEdges(floors.filter(t=>t.every(v=>v[1]>top-.4&&Math.abs(v[1]-t[0][1])<.002)))};
  });
+ // a lower storey that sticks out from under the one above, and has no roof of its own, gets the low flat one the 3D view gives it
+ if(settings.roof!=="off")for(const level of levels)if(level.shell&&!level.roof.length){
+  const over=(build.designStoreys??[]).filter(s=>s.above===level.id).flatMap(s=>floorTop(levels.find(l=>l.id===s.id)?.shell));
+  if(!over.length)continue;
+  level.roof=threes(lowerRoofDeck(floorTop(level.shell),over,level.shell.heightM),level.y);level.edges=meshEdges(level.roof).map(e=>({...e,kind:"edge"}));
+ }
  return {levels,slabs,slabM:settings.slabEnabled===false?0:settings.slabMm/1000,settings};
 }
 export const hasRoof=(h:House)=>h.levels.some(l=>l.roof.length>0);
