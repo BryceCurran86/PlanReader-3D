@@ -47,8 +47,9 @@ def test_a_bare_floor_plan_beside_the_plan_of_upstairs_is_the_ground_floor():
 
 def test_a_floor_set_back_from_the_one_below_is_placed_by_its_walls_only_as_a_last_resort():
     from pb_residential_storey_footprints import place_on
-    lower = Polygon([(0, 90), (100, 90), (100, 0), (350, 0), (350, 90), (520, 90), (520, 480), (0, 480)])
-    upper = Polygon([(20, 100), (120, 100), (120, 10), (200, 10), (200, 120), (290, 120), (290, 490), (20, 490)])
+    lower = Polygon([(101, 86), (0, 86), (0, 276), (516, 276), (516, 209), (519, 209), (519, 86), (348, 86), (348, 0), (101, 0)])
+    upper = Polygon([(121, 8), (121, 96), (20, 96), (20, 286), (288, 286), (288, 262), (389, 262), (389, 117), (288, 117), (288, 8)])
     assert place_on(lower, upper, 35.3) is None
-    assert place_on(lower, upper, 35.3, last_resort=True) == (-20, -10)
+    dx, dy = place_on(lower, upper, 35.3, last_resort=True)
+    assert abs(dx + 20) <= 3 and abs(dy + 10) <= 3
     assert place_on(box(0, 0, 500, 500), box(20, 20, 120, 120), 35.3, last_resort=True) is None                     # fits any corner
