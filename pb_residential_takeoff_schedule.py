@@ -353,6 +353,26 @@ def _share_still_in_the_walls(key: str, openings: Sequence[Mapping[str, Any]], t
     return m2 / wall_m2
 
 
+def _windows_at_the_standard_height(rows: Sequence[dict[str, Any]], openings: Sequence[Mapping[str, Any]]) -> None:
+    """Every quantity resting on a window height the plans do not give says so, and is no more than an estimate."""
+    from pb_residential_heights_ceilings import STANDARD_WINDOW_HEIGHT_MM, window_height_is_assumed
+
+    assumed = [o for o in openings if window_height_is_assumed(o)]
+    outside = [o for o in assumed if o.get("wall_location") != "internal"]
+    rests = {"inner_wall": assumed, "glass": assumed, "outer_wall": outside, "reveals": outside, "sills": outside, "architrave": assumed, "paint.trims": assumed}
+    for r in rows:
+        on = r["of"] if r["key"].startswith("insulation.") or r["of"] in rests else r["key"]
+        some = rests.get(on)
+        if not some or r["quantity"] is None:
+            continue
+        if r["status"] == MEASURED:
+            r["status"] = ESTIMATE
+        if r["key"] in rests:
+            many = len(some) > 1
+            r["note"] = (f"{len(some)} window{'s' if many else ''} with no height to read {'are' if many else 'is'} taken at the standard {STANDARD_WINDOW_HEIGHT_MM:,.0f} mm high: "
+                         f"check {'them' if many else 'it'}. {r['note']}").strip()
+
+
 def openings_still_in_the_walls(openings: Sequence[Mapping[str, Any]], tags_not_read: Sequence[Mapping[str, Any]] = ()) -> dict[str, str]:
     """Why a wall area still holds some door or window, for the inside and the outside walls. Empty when every one is out."""
     out = {}
@@ -1175,6 +1195,7 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
         for r in t.rows:
             if r["key"] in ("inner_wall", "outer_wall") and r["quantity"] is not None:
                 r["note"] = f"Garage doors the plans give no height are taken at the standard 2,400 mm. {r['note']}".strip()
+    _windows_at_the_standard_height(t.rows, takeoff.get("openings") or ())
     if entered_wall_height_mm:
         for r in t.rows:
             if r["key"] in ("inner_wall", "outer_wall") and r["quantity"] is not None:

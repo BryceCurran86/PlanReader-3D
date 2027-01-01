@@ -1,7 +1,7 @@
 from hashlib import sha256
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock
 import ast
 
 import fitz
@@ -210,3 +210,21 @@ def test_whole_ordered_run_shares_existing_raw_inventory_scope(tmp_path,monkeypa
     assert not result["pages"]
     assert len(seen)==1 and seen[0] is not None
     assert inv._RUN_INVENTORY.get() is None
+
+
+def test_windows_at_the_standard_height_can_still_be_given_their_own(tmp_path, monkeypatch):
+    source = source_for(original(tmp_path))
+    report = candidate(source, status="ABSTAINED")
+    report["pages"][0]["residential_review"] = {"unified_nine_trade_takeoff": {"openings": [
+        {"opening_id": "w", "opening_category": "window", "opening_height_mm": 1500.0, "opening_area_m2": 2.7, "height_evidence": {"height_source": "standard_window_height"}}]}}
+    monkeypatch.setattr(ui, "registered_review_source", lambda *a, **k: source)
+    monkeypatch.setattr(ui, "render_usual_heights", lambda *a, **k: None)
+    monkeypatch.setattr(ui, "ordered_review_report", lambda *a, **k: report)
+    asked = []
+    st = SimpleNamespace(session_state={}, caption=Mock(), button=Mock(side_effect=lambda label, **k: label == "Use these heights"), dataframe=Mock(),
+                         write=Mock(), warning=Mock(), info=Mock(), error=Mock(), spinner=MagicMock(), rerun=Mock(),
+                         number_input=lambda label, value=0.0, **k: asked.append(label) or (1800.0 if "windows" in label else value))
+    ui.render_ordered_geometry_review(st, path=source.path, workspace_id=1, document_id=2, registered_sha=source.digest, selected_page_index=1)
+    st.error.assert_not_called()
+    assert any("1 window has no height on the plans and is taken at the standard 1,500 mm" in str(c.args[0]) for c in st.info.call_args_list)
+    assert [a for a in asked if "windows" in a] and ui.entered_opening_heights(st.session_state, source) == {"window": 1800.0}

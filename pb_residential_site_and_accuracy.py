@@ -8,6 +8,7 @@ import re
 from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
+from pb_residential_heights_ceilings import window_height_is_assumed
 from pb_residential_whole_building import storeys, whole_cost
 
 OVER_PCT = 10.0
@@ -32,6 +33,9 @@ def _could_not_read(page: Mapping[str, Any]) -> list[str]:
     tall = [o for o in takeoff.get("openings") or () if not o.get("opening_height_mm")]
     if tall:
         out.append(f"Doors and windows with no height: {len(tall)}")
+    standard = sum(window_height_is_assumed(o) for o in takeoff.get("openings") or ())
+    if standard:
+        out.append(f"Windows with no height to read, taken at the standard height: {standard}")
     unnamed = [r for r in page.get("regions") or () if "UNLABELLED" in str(r.get("display_name") or "").upper()]
     if unnamed:
         out.append(f"Rooms with no name on the plan: {len(unnamed)}")
