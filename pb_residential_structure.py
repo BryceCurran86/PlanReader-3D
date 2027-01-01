@@ -88,7 +88,10 @@ def structure_said(doc: Any, page_index: int, regions: Sequence[Mapping[str, Any
     pts = [p for r in regions or () for p in r.get("polygon_pdf_pts") or ()]
     house = (min(p[0] for p in pts), min(p[1] for p in pts), max(p[0] for p in pts), max(p[1] for p in pts)) if pts else None
     joists = {(m.group(1) or "").strip().upper() + "|" + m.group(2) for t in texts for m in re.finditer(r"((?:\d{2,3}\s*[xX]\s*\d{2,3}\s+)?(?:[A-Z0-9]+\s+)?)FLOOR\s+JOISTS?\s*(?:@|AT)\s*(\d{3})\b", t, re.IGNORECASE)}
-    return {"joists_mm": int(joists.pop().split("|")[1]) if len({j.split("|")[1] for j in joists}) == 1 else None, "members": member_schedule(doc), "posts": posts_on_the_plan(doc[page_index], house), "bracing_kn": bracing,
+    from pb_residential_footings import footings_said
+
+    footings = footings_said(doc)
+    return {"footings": footings, "joists_mm": int(joists.pop().split("|")[1]) if len({j.split("|")[1] for j in joists}) == 1 else None, "members": [m for m in member_schedule(doc) if m["mark"] not in {f["mark"] for f in footings}], "posts": posts_on_the_plan(doc[page_index], house), "bracing_kn": bracing,
             "slab_mesh": slab.pop() if len(slab) == 1 else None, "trench_mesh": sorted(trench)}
 
 
@@ -133,6 +136,10 @@ def add_structure_rows(add: Any, takeoff: Mapping[str, Any], trades: Mapping[str
         add("blocks", "Masonry", "Blocks, before waste", round(float(outer_wall_m2) * BLOCKS_PER_M2), "No.", ("Bricklaying",), status=estimate, note="12.5 standard 390 x 190 blocks to a square metre")
     if on_ground and slab_m2 and said.get("slab_mesh"):
         add("slab_mesh", "Slab", f"Slab mesh, {said['slab_mesh']}", float(slab_m2) * MESH_LAP, "m²", ("Concreting",), status=estimate, note="The slab area with 15% for laps")
+    if on_ground and said.get("footings"):
+        from pb_residential_footings import add_footing_rows
+
+        add_footing_rows(add, said["footings"], outside_lm=slab_edge_lm, estimate=estimate, measured=measured)
     trench = said.get("trench_mesh") or ()
     if on_ground and slab_edge_lm and len(trench) == 1:
         n, dia = trench[0]
