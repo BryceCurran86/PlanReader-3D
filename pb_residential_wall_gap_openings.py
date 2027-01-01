@@ -2421,7 +2421,12 @@ def detect_drawn_plan_openings(
             return [dict(g, opening_category="robe_slider", named_by=robe) if g["opening_category"] == "sliding_door" and (
                 robe := robe_beside(g["bounds_pdf_pts"], near, mm_per_pt=mm_per_pt)) else g for g in glass_in_solid_walls(segs, drawings, mm_per_pt=mm_per_pt)]
 
-        for reader in (openings_by_their_size_code, garage_doors_drawn_open, glass):
+        from pb_residential_openings_in_plain_pen import cavity_doors_half_open, coloured_boxes_over_walls
+
+        def boxes(segs, near, *, mm_per_pt):
+            return coloured_boxes_over_walls(drawings, segs, near, mm_per_pt=mm_per_pt)
+
+        for reader in (openings_by_their_size_code, garage_doors_drawn_open, glass, boxes, cavity_doors_half_open):
             read_so_far = [*(doors.get("openings") or ()), *others]
             others += [g for g in without_what_is_read(reader(drawn_segs, said, mm_per_pt=mm_per_pt), read_so_far)
                        if _centre_inside(g["bounds_pdf_pts"], region_of_interest, MAX_WALL_MM / mm_per_pt)]
