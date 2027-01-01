@@ -196,3 +196,55 @@ def test_the_drum_in_a_washing_machine_is_no_sink():
         s.line(100, 3200 + 9 * k, 130, 3200 + 9 * k)
     kinds, _ = s.read(room)
     assert kinds["washing_machine"] == 1 and not kinds["kitchen_sink"]
+
+
+def test_overhead_cupboards_are_the_broken_line_over_a_bench():
+    s = Sheet()
+    room = kitchen(s)
+    for x in range(500, 2900, 120):                                    # 2,380 mm of dashes 330 off the wall
+        s.line(x, 830, x + 70, 830)
+    kinds, got = s.read(room)
+    over = [f for f in got if f["kind"] == "overhead_cupboard"]
+    assert len(over) == 1 and over[0]["wall_side"] == "north" and over[0]["width_m"] == pytest.approx(2.35, abs=0.1) and over[0]["depth_m"] == pytest.approx(0.33, abs=0.02)
+
+
+def test_a_bench_with_no_line_over_it_has_no_overhead_cupboards():
+    s = Sheet()
+    assert not s.read(kitchen(s))[0]["overhead_cupboard"]
+
+
+def test_cupboards_fill_a_run_in_the_widths_they_are_made():
+    from pb_vr_ordered_geometry_exporter import _cupboards_along, _opening_behind
+
+    got = _cupboards_along(1.0, 3.4)
+    assert [w for _m, w in got] == [900, 900, 600] and got[0][0] == pytest.approx(1.45) and got[-1][0] == pytest.approx(3.1)
+    assert _cupboards_along(0.0, 0.2) == []
+    wall = {"proposalId": "w", "openings": [{"offsetM": 1.0, "widthM": 1.0, "sillHeightM": 0.9, "heightM": 1.2}]}
+    at = lambda x: {"hostId": "draft-wall:w", "anchor": {"offsetM": x}}
+    assert _opening_behind([wall], at(1.5), 600, 1.5, 2.2) and not _opening_behind([wall], at(0.6), 600, 1.5, 2.2)
+
+
+def test_a_boxy_pan_is_believed_only_in_a_named_bathroom():
+    from types import SimpleNamespace
+
+    from pb_residential_drawn_fixtures import _square_pan
+
+    from shapely.geometry import Polygon
+
+    poly = Polygon([(0, 0), (11, 0), (11, 13), (0, 13)])
+    s = {"poly": poly, "fills": 0.99, "long": 13 * MM, "short": 11 * MM}
+    at = lambda name: SimpleNamespace(room_at=lambda x, y: name)
+    assert _square_pan(s, at("ENS")) and not _square_pan(s, at("Unlabelled region 55")) and not _square_pan({**s, "fills": 0.95}, at("ENS"))
+
+
+def test_a_small_bathroom_keeps_the_one_shape_most_like_a_pan():
+    from types import SimpleNamespace
+
+    from shapely.geometry import box
+
+    from pb_residential_drawn_fixtures import _one_to_a_bathroom
+
+    plan = SimpleNamespace(rooms=[("BATH", box(0, 0, 2000 / MM, 2500 / MM)), ("AMENITIES", box(100, 0, 100 + 5000 / MM, 5000 / MM))])
+    small = [{"c": (10, 10), "even": 0.9}, {"c": (30, 30), "even": 1.0}]
+    big = [{"c": (110, 10), "even": 0.9}, {"c": (150, 30), "even": 1.0}]
+    assert [t["c"] for t in _one_to_a_bathroom(small + big, plan, MM)] == [(30, 30), (110, 10), (150, 30)]

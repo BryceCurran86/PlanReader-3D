@@ -810,6 +810,49 @@ def _marked(words, shapes, plan: "_Plan", mm: float) -> list[dict[str, Any]]:
     return out
 
 
+OVERHEAD_RE = re.compile(r"(?:O\.?/?H\.?(?:C'?S?\.?)?|O/?HEADS?|OVERHEADS?)", re.IGNORECASE)
+OVERHEAD_OFF_THE_WALL_MM = (280.0, 375.0)
+
+
+def _overheads(benches, strokes, words, plan: "_Plan", mm: float) -> list[dict[str, Any]]:
+    """Cupboards on the wall over a bench: a broken line along it, a cupboard's depth off the wall. A whole line counts where the plan names them there."""
+    named = [Point((float(w[0]) + float(w[2])) / 2.0, (float(w[1]) + float(w[3])) / 2.0) for w in words or () if OVERHEAD_RE.fullmatch(str(w[4]).strip(" .,:()"))]
+    out = []
+    for o in benches:
+        if not o["back"] or o["wet"]:
+            continue
+        up, b = o["upright"], o["b"]
+        k = 1 if up else 0                                          # k: along the bench
+        wall, into = {"north": (b[1], 1), "south": (b[3], -1), "west": (b[0], 1), "east": (b[2], -1)}[o["back"]]
+        said = any(box(*b).distance(q) * mm <= 700.0 for q in named)
+        rows: dict[int, list[tuple[float, float]]] = {}
+        for p, q, dashed in [*((p, q, d == 1) for p, q, d in strokes if d != 2), *((t[0], t[1], True) for t in plan.joined)]:
+            off = (p[1 - k] - wall) * into * mm
+            if not (dashed or said) or abs(p[1 - k] - q[1 - k]) * mm > 6.0 or not OVERHEAD_OFF_THE_WALL_MM[0] <= off <= OVERHEAD_OFF_THE_WALL_MM[1]:
+                continue
+            lo, hi = max(min(p[k], q[k]), b[k]), min(max(p[k], q[k]), b[k + 2])
+            if hi > lo:
+                rows.setdefault(round(off / 12.0), []).append((lo, hi))
+        best: tuple[float, float, list[tuple[float, float]]] | None = None
+        for r in rows:
+            runs: list[list[float]] = []
+            for lo, hi in sorted(rows[r] + rows.get(r + 1, [])):
+                if runs and (lo - runs[-1][1]) * mm <= (330.0 if said else 160.0):        # long dashes
+                    runs[-1][1] = max(runs[-1][1], hi)
+                else:
+                    runs.append([lo, hi])
+            long = [(lo, hi) for lo, hi in runs if (hi - lo) * mm >= 550.0
+                    and not any(what != "top" and lo >= c[k] - 60.0 / mm and hi <= c[k + 2] + 60.0 / mm for what, c in o["on"])]        # a sink's own edge
+            total = sum(hi - lo for lo, hi in long)
+            if long and (best is None or total > best[0]):
+                best = (total, r * 12.0, long)
+        for lo, hi in best[2] if best else ():
+            front = wall + into * best[1] / mm
+            a, z = sorted((wall, front))
+            out.append({"b": (a, lo, z, hi) if up else (lo, a, hi, z), "long": (hi - lo) * mm, "deep": best[1], "back": o["back"], "room": o["room"], "turn": o["turn"]})
+    return out
+
+
 def _apart_by_size(fits) -> list[tuple[float, float, float, float]]:
     kept: list[dict[str, Any]] = []
     for s in sorted(fits, key=lambda s: -s["poly"].area):
@@ -938,6 +981,12 @@ def _like_a_pan(s) -> bool:
     return better >= 0.84 and not (worse >= 0.97 and s["fills"] >= 0.88)
 
 
+def _square_pan(s, plan: "_Plan") -> bool:
+    """A pan drawn as a plain box: believed only in a room the plan names as a bathroom."""
+    room = plan.room_at(*s["poly"].centroid.coords[0])
+    return s["fills"] >= 0.97 and s["long"] >= 1.08 * s["short"] and bool(WET_RE.search(room)) and room != BY_ITS_PAN and not room.endswith("?")
+
+
 ONE_TOILET_M2 = 9.0
 
 
@@ -955,8 +1004,8 @@ def _one_to_a_bathroom(toilets, plan: _Plan, mm: float) -> list[dict[str, Any]]:
 def _pans_with_cisterns(shapes, plan: _Plan, mm: float) -> list[dict[str, Any]]:
     """A pan with its cistern behind it: a box as wide as the pan, its back to a wall."""
     pans = [s for s in shapes if 270.0 <= s["short"] <= 480.0 and 330.0 <= s["long"] <= 640.0 and s["fills"] >= 0.68 and s["corners"] >= 6
-            and _like_a_pan(s) and not _tagged(s["poly"], plan, mm)]
-    boxes = [s for s in shapes if 90.0 <= s["short"] <= 290.0 and 300.0 <= s["long"] <= 560.0 and s["fills"] >= 0.8]
+            and (_like_a_pan(s) or _square_pan(s, plan)) and not _tagged(s["poly"], plan, mm)]
+    boxes = [s for s in shapes if 90.0 <= s["short"] <= 290.0 and 275.0 <= s["long"] <= 560.0 and s["fills"] >= 0.8]
     out = []
     for c in boxes:
         x0, y0, x1, y1 = c["b"]
@@ -974,7 +1023,7 @@ def _pans_with_cisterns(shapes, plan: _Plan, mm: float) -> list[dict[str, Any]]:
                     if 480.0 <= max(b[2] - b[0], b[3] - b[1]) * mm <= 860.0:
                         mid = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0)
                         if all(math.dist(mid, o["c"]) * mm > 500.0 for o in out):
-                            out.append({"side": side, "c": mid, "b": b, "even": round(_evenness(p["poly"])[1], 3)})
+                            out.append({"side": side, "c": mid, "b": b, "even": round(_evenness(p["poly"])[1], 3) if _like_a_pan(p) else 0.0})
     return out
 
 
@@ -988,12 +1037,12 @@ def _rooms_by_their_pans(rooms, shapes, plan: _Plan, mm: float):
     bare = [k for k, (n, p) in enumerate(rooms) if UNNAMED_RE.search(n) and 0.8 <= p.area * (mm / 1000.0) ** 2 <= 16.0]
     if not bare:
         return rooms
-    plan.rooms = [(f"BATHROOM {k}" if k in bare else n, p) for k, (n, p) in enumerate(rooms)]
+    plan.rooms = [(f"BATHROOM {k} ?" if k in bare else n, p) for k, (n, p) in enumerate(rooms)]
     other = [Point(*q) for text, at in plan.named.items() if NOT_A_BATHROOM.fullmatch(text) for q in at]
     bare = [k for k in bare if not any(rooms[k][1].contains(q) for q in other)]
     with_pan = {plan.room_at(*t["c"]) for t in _pans_with_cisterns(shapes, plan, mm)}
     plan.rooms = rooms
-    return [(BY_ITS_PAN if f"BATHROOM {k}" in with_pan and k in bare else n, p) for k, (n, p) in enumerate(rooms)]
+    return [(BY_ITS_PAN if f"BATHROOM {k} ?" in with_pan and k in bare else n, p) for k, (n, p) in enumerate(rooms)]
 
 
 def _pan_of(at, room, pans, plan: _Plan, mm: float, near: float) -> dict[str, Any] | None:
@@ -1064,13 +1113,15 @@ def drawn_fixtures(drawings: Sequence[Mapping[str, Any]], regions: Sequence[Mapp
     bowls, burners = _bowls_and_burners(shapes, words, mm, unary_union(basins_in) if basins_in else None,
                                          unary_union([p for n, p in rooms if re.search(r"KIT|KTCH", n, re.I) or LAUNDRY_RE.search(n)]) or None,
                                          unary_union([p for n, p in rooms if re.search(r"KIT|KTCH", n, re.I)]).buffer(300.0 / mm) or None)
-    toilets = _pans_with_cisterns(shapes, plan, mm)
+    tubs = [box(*b) for b in _baths(shapes, mm) if any(q["corners"] >= 8 and q["fills"] < 0.985 and box(*b).symmetric_difference(box(*q["b"])).area < 0.05 * box(*b).area for q in shapes)]
+    in_a_tub = lambda q: any(t.contains(q["poly"].centroid) for t in tubs)            # the lines inside a round-cornered bath are no pan
+    toilets = _pans_with_cisterns([q for q in shapes if not in_a_tub(q)], plan, mm)
     # tiles are often trimmed round a pan and leave its outline in pieces: a broader pen closes it
     wet = [p.buffer(150.0 / mm) for n, p in rooms if WET_RE.search(n)]
     there = unary_union(wet) if wet else None
     loose = [t for t in strokes if not t[2] and math.dist(t[0], t[1]) * mm <= 700.0 and there is not None and there.contains(Point(t[0])) and there.contains(Point(t[1]))]
     pan_shapes = [q for q in [*shapes, *(_shape(f, mm) for pen in (32.0, 46.0) for f in _closed_shapes(loose, mm, pen))] if 280.0 <= q["short"] <= 500.0 and 330.0 <= q["long"] <= 800.0
-                  and 0.68 <= q["fills"] and q["corners"] >= 6 and there is not None and there.contains(q["poly"].centroid) and not _tagged(q["poly"], plan, mm)]
+                  and 0.68 <= q["fills"] and q["corners"] >= 6 and there is not None and there.contains(q["poly"].centroid) and not in_a_tub(q) and not _tagged(q["poly"], plan, mm)]
     counted = drawn_toilets(drawings, regions, mm_per_pt=mm, words=words, page=page)
     for k, at in enumerate(counted.get("points_pdf_pts") or ()):
         here = plan.room_at(*at)
@@ -1269,6 +1320,8 @@ def drawn_fixtures(drawings: Sequence[Mapping[str, Any]], regions: Sequence[Mapp
                 double = max(w, h) >= 560.0 and not o["laundry"]
                 put("kitchen_sink", f"bathroom-{'double' if double else 'single'}-bowl-kitchen-sink-white", o["room"], b, wide=760.0 if double else 450.0, deep=390.0, high=0.085, turn=turn,
                     host_kind=kind, bench=k)
+    for m in _overheads(benches, strokes, words, plan, mm):
+        put("overhead_cupboard", "cabinets-overhead-cupboard-600-mm-polar-white", m["room"], m["b"], wide=m["long"], deep=m["deep"], high=0.72, turn=m["turn"], back=m["back"])
     for m in marked:
         b, item = m["b"], MARKED[m["kind"]][0]
         high = (MARKED[m["kind"]][2] or (0, 0, 2.1))[2]

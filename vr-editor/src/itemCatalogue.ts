@@ -28,7 +28,7 @@ export type FixtureShape =
   | "socket" | "switch" | "port" | "isolator" | "alarm"
   | "downlight" | "batten" | "pendant" | "sconce" | "fan" | "ceiling-fan"
   | "basin" | "toilet" | "bath" | "vanity" | "cabinet" | "bench" | "rail" | "service-box"
-  | "sofa" | "bed" | "coffee-table" | "dining-table" | "dining-chair" | "shower-screen" | "shower-recess" | "shower-corner" | "oven" | "fridge" | "cooktop" | "dishwasher" | "washer" | "splashback";
+  | "sofa" | "bed" | "coffee-table" | "dining-table" | "dining-chair" | "shower-screen" | "shower-recess" | "shower-corner" | "oven" | "fridge" | "cooktop" | "dishwasher" | "washer" | "splashback" | "wall-cabinet";
 
 type SurfaceVisual = { kind: "surface"; slot: "finish" | "lining"; pattern: Pattern;
   color: number; roughness: number; repeatM?: readonly [number, number] };
@@ -252,6 +252,9 @@ const cabinets: FixtureFamily[] = [
   ["Base cabinet 600 mm", "floor", "cabinet", [0.6, 0.9, 0.57]],
   ["Drawer base cabinet 900 mm", "floor", "cabinet", [0.9, 0.9, 0.59], 3],
   ["Tall pantry cabinet", "floor", "cabinet", [0.6, 2.08, 0.60], 2],
+  ["Overhead cupboard 300 mm", "wall", "wall-cabinet", [0.3, 0.72, 0.33]],
+  ["Overhead cupboard 600 mm", "wall", "wall-cabinet", [0.6, 0.72, 0.33], 2],
+  ["Overhead cupboard 900 mm", "wall", "wall-cabinet", [0.9, 0.72, 0.33], 2],
   ["Kitchen island 1600 mm", "floor", "bench", [1.6, 0.9, 0.8], 2],
   ["Kitchen island 2100 mm", "floor", "bench", [2.1, 0.9, 0.88], 3],
 ];

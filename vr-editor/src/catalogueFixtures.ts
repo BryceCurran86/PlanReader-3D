@@ -241,6 +241,16 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
       for(let i=0;i<4;i++){const x=(i-1.5)*w*.09;box(w*.055,.001,d*.012,x,h+.002,d*.43,ringMaterial).name="Cooktop touch control";}
       break;
     }
+    case "wall-cabinet": {
+      box(w,h,d*.88,0,0,d*.44).name="Overhead cupboard carcass";
+      const doors=Math.max(1,count);
+      for(let i=0;i<doors;i++){
+        box(w/doors-.004,h-.006,d*.06,(i+.5)*w/doors-w/2,0,d*.91).name="Overhead cupboard door";
+        const pull=doors===1?w*.38:(i===0?-1:1)*.03;
+        box(.012,Math.min(.14,h*.2),d*.05,pull,-h/2+.1,d*.965,detail).name="Overhead cupboard handle";
+      }
+      break;
+    }
     case "splashback": {
       const grout=new THREE.MeshStandardMaterial({color:0x96928a,roughness:.82});
       box(w,h,d*.45,0,0,d*.225,grout).name="Splashback backing";

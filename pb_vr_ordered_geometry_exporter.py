@@ -2329,6 +2329,31 @@ def _wall_point(walls: Sequence[Mapping[str, Any]], x: float, z: float, height_m
     return best[1] if best else None
 
 
+OVERHEAD_MIDDLE_M = 1.86              # a 720 mm cupboard from 1,500 mm up, 600 mm clear of the benchtop
+_CUPBOARD_WIDTHS_MM = (900, 600, 300)
+
+
+def _cupboards_along(lo: float, hi: float) -> list[tuple[float, int]]:
+    """The cupboards that fill a run: the middle of each and its width in millimetres, with what is left over shared at both ends."""
+    left, wides = round((hi - lo) * 1000.0) + 20, []
+    for w in _CUPBOARD_WIDTHS_MM:
+        while left >= w:
+            wides.append(w)
+            left -= w
+    at, out = (lo + hi - sum(wides) / 1000.0) / 2.0, []
+    for w in wides:
+        out.append((at + w / 2000.0, w))
+        at += w / 1000.0
+    return out
+
+
+def _opening_behind(walls: Sequence[Mapping[str, Any]], hit: Mapping[str, Any], wide_mm: int, low: float, high: float) -> bool:
+    wall = next(w for w in walls if hit["hostId"] == f"draft-wall:{w['proposalId']}")
+    a, z = hit["anchor"]["offsetM"] - wide_mm / 2000.0, hit["anchor"]["offsetM"] + wide_mm / 2000.0
+    return any(float(o["offsetM"]) < z - 0.02 and float(o["offsetM"]) + float(o["widthM"]) > a + 0.02
+               and float(o.get("sillHeightM") or 0.0) < high and float(o.get("sillHeightM") or 0.0) + float(o["heightM"]) > low for o in wall.get("openings") or ())
+
+
 def source_wall_height_mm(page_result: Mapping[str, Any]) -> float | None:
     """The wall height read for this plan or typed in for it. Without one its walls cannot stand in 3D."""
     he = (page_result.get("residential_review") or {}).get("heights_evidence") or {}
@@ -2759,7 +2784,7 @@ def build_vr_editable_design_from_ordered_geometry(
         # 6A. Place exact source-evidenced floor cabinetry & plumbing fixtures (from CAD floor plan)
         parent_benches: dict[str, list[tuple[Any, dict[str, Any]]]] = {}
         # Place floor-hosted items first so worktop-hosted items (cooktop, kitchen sink) can attach to them
-        floor_first = [f for f in src_floor_fx if not f.get("host_kind")]
+        floor_first = [f for f in src_floor_fx if not f.get("host_kind") and f.get("kind") != "overhead_cupboard"]
         worktop_next = [f for f in src_floor_fx if f.get("host_kind")]
         floors = [env] if env is not None else [e["poly_m"] for e in room_entries]        # a bench or vanity is drawn out of its room's floor
         dry_rooms = [e["poly_m"] for e in room_entries if e["role"] != "unclassified_enclosed_region" and not _WET_ROOM_NAME_RE.search(e["display_name"])]
@@ -2819,6 +2844,22 @@ def build_vr_editable_design_from_ordered_geometry(
             # the editor sizes floor items only; a benchtop fitting keeps its catalogue size
             placed_items.append(item_entry)
             placed_fixtures += 1
+
+        # Overhead cupboards hang on the wall behind their bench, in the widths they are made, and leave any window clear
+        for oi, fx in enumerate(f for f in src_floor_fx if f.get("kind") == "overhead_cupboard"):
+            x0, y0, x1, y1 = (float(v) * scale_m for v in fx["bounds_pt"])
+            up = fx.get("wall_side") in ("west", "east")
+            lo, hi = (y0 - oy, y1 - oy) if up else (x0 - ox, x1 - ox)
+            back = {"north": y0 - oy, "south": y1 - oy, "west": x0 - ox, "east": x1 - ox}[str(fx["wall_side"])] + (0.05 if fx["wall_side"] in ("north", "west") else -0.05)
+            for n, (middle, wide) in enumerate(_cupboards_along(lo, hi)):
+                wx, wz = (back, middle) if up else (middle, back)
+                hit = _wall_point(draft_walls, wx, wz, OVERHEAD_MIDDLE_M)
+                if hit is None or len(placed_items) >= MAX_PLACED_ITEMS or abs(hit["normal"][0 if up else 2]) < 0.99 or math.hypot(hit["point"][0] - wx, hit["point"][2] - wz) > 0.35:
+                    continue
+                if abs((hit["point"][2] if up else hit["point"][0]) - middle) > 0.03 or _opening_behind(draft_walls, hit, wide, OVERHEAD_MIDDLE_M - 0.36, OVERHEAD_MIDDLE_M + 0.36):
+                    continue
+                placed_items.append({"id": f"src-oh-{oi + 1:02d}-{n + 1}", "itemId": f"cabinets-overhead-cupboard-{wide}-mm-polar-white", "turn": 0, **hit})
+                placed_fixtures += 1
 
         # 6B. Place exact source-evidenced ceiling electrical points (smoke alarms, downlights, ceiling fans, exhaust fans)
         for ei, cf in enumerate(src_ceil_fx):
