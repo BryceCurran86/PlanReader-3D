@@ -1,0 +1,209 @@
+"""Rooms on plans from overseas that were read as one though a wall stands between them.
+
+Inside the outside wall, the space is parted again by the two faces of every wall, each doorway shut in line with its wall. A room read
+across two such spaces is cut where the wall is, and what it had of a neighbour goes back to the neighbour. A single line is furniture, a
+stair or a bath, not a wall, so it parts nothing. Rooms that already keep to their walls are left as they are.
+"""
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from typing import Any
+
+from pb_overseas_outside_wall import OVERSEAS, _grey_walls, _levels, _lines_of, _polygons
+
+LINE_MM, SMALL_BREAK_MM = 15.0, 60.0
+DOORWAY_MM, WALL_MM = (550.0, 1300.0), (50.0, 480.0)
+IN_LINE_MM = 40.0
+SINGLE_LINE_MM = 45.0                   # two spaces this close have one line, or the edge of a bed, between them and not a wall
+MIN_SIDE_MM = 300.0
+MIN_PART_M2 = 1.0
+MIN_SPACE_M2 = 0.3
+LEAST_PIECE_M2 = 0.1
+RIM_MM = 150.0
+SPILT_SHARE = 0.02
+ISLAND_M2 = 4.5                         # a bed, a bath or a bench with two lines round it, and floor all round that
+WIDEST_DOORWAY_MM = 1500.0
+BASIS = "parted_by_the_walls_between"
+
+
+def _applies(mm_per_pt) -> bool:
+    from pb_imperial_sheets import country_of_the_plans, reading_feet
+
+    return bool(mm_per_pt) and (country_of_the_plans() in OVERSEAS or reading_feet())
+
+
+def _doorways(lines, mm_per_pt: float) -> list:
+    """Where both faces of a wall stop and go on again together, a door's width apart."""
+    from shapely.geometry import box
+
+    runs: dict[tuple[int, int], list[tuple[float, float, float]]] = {}
+    for axis, level, lo, hi in _levels(lines):
+        runs.setdefault((axis, round(level * 2)), []).append((lo, hi, level))
+    gaps, out = [], []
+    for (axis, _key), pieces in sorted(runs.items()):
+        pieces.sort()
+        reach = pieces[0][1]
+        for lo, hi, level in pieces[1:]:
+            if DOORWAY_MM[0] <= (lo - reach) * mm_per_pt <= DOORWAY_MM[1]:
+                gaps.append((axis, level, reach, lo))
+            reach = max(reach, hi)
+    for n, (axis, level, lo, hi) in enumerate(gaps):
+        for other, across, lo2, hi2 in gaps[n + 1:]:
+            if axis == other and WALL_MM[0] <= abs(level - across) * mm_per_pt <= WALL_MM[1] and max(abs(lo - lo2), abs(hi - hi2)) * mm_per_pt < IN_LINE_MM:
+                a, b, c, d = min(lo, lo2), min(level, across), max(hi, hi2), max(level, across)
+                out.append(box(a, b, c, d) if axis == 0 else box(b, a, d, c))
+    return out
+
+
+def _wall_lines(drawings, envelope, region_of_interest, mm_per_pt: float) -> tuple[list, list]:
+    from shapely.geometry import LineString
+
+    grey = _grey_walls(drawings, mm_per_pt)
+    edges = [LineString(pair) for g in grey for pair in zip(g.exterior.coords, g.exterior.coords[1:])]
+    return _lines_of(drawings, float(envelope.get("wall_stroke_pt") or 0.7), region_of_interest, mm_per_pt) + edges, grey
+
+
+def openings_not_through_walls(openings: Sequence[Mapping[str, Any]], drawings, envelope: Mapping[str, Any], *, mm_per_pt: float, region_of_interest=None) -> list:
+    """A wide gap with no door or glass in it is not one opening when a wall runs across the middle of it."""
+    from shapely.geometry import box
+
+    openings = list(openings or ())
+    if not _applies(mm_per_pt) or envelope.get("status") != "CANDIDATE":
+        return openings
+    lines = _levels(_wall_lines(drawings, envelope, region_of_interest, mm_per_pt)[0])
+    edge, kept = 2 * IN_LINE_MM / mm_per_pt, []
+    for o in openings:
+        b = o.get("bounds_pdf_pts") or ()
+        if o.get("kind") == "wall_gap_open" and len(b) == 4 and max(b[2] - b[0], b[3] - b[1]) * mm_per_pt > WIDEST_DOORWAY_MM:
+            along = 0 if b[2] - b[0] >= b[3] - b[1] else 1
+            across = {round(level, 1) for axis, level, lo, hi in lines if axis != along and b[along] + edge < level < b[along + 2] - edge
+                      and lo < b[1 - along] - edge and hi > b[3 - along] + edge}
+            if len(across) >= 2 and any(WALL_MM[0] <= abs(x - y) * mm_per_pt <= WALL_MM[1] for x in across for y in across):
+                continue
+        kept.append(o)
+    return kept
+
+
+def _spaces(envelope, drawings, openings, region_of_interest, mm_per_pt: float):
+    """The floor between the faces of the walls, every doorway shut; and the whole of it inside the outside wall."""
+    import shapely
+    from shapely.geometry import Polygon, box
+
+    whole = shapely.union_all([Polygon(r).buffer(0) for r in (envelope["outer_ring_pdf_pts"], *(envelope.get("other_outer_rings_pdf_pts") or ()))])
+    lines, grey = _wall_lines(drawings, envelope, region_of_interest, mm_per_pt)
+    lines = [line for line in lines if line.intersects(whole)]
+    shut = [box(*o["bounds_pdf_pts"]) for o in openings if len(o.get("bounds_pdf_pts") or ()) == 4] + _doorways(lines, mm_per_pt)
+    half, closed = LINE_MM / mm_per_pt, SMALL_BREAK_MM / mm_per_pt
+    barrier = shapely.union_all([*(line.buffer(half, cap_style=3) for line in lines), *grey, *(b.buffer(half, join_style=2) for b in shut)])
+    m2 = (mm_per_pt / 1000.0) ** 2
+    # the hollow of a wall is a space between lines too, and no wider than a wall
+    hollow = (WALL_MM[1] / 2 - LINE_MM - SMALL_BREAK_MM) / mm_per_pt
+    found = [g.buffer(closed + half, join_style=2) for g in _polygons(whole.difference(barrier).buffer(-closed, join_style=2)) if not g.buffer(-hollow, join_style=2).is_empty]
+    found = sorted((g for g in found if g.area * m2 >= 0.05), key=lambda g: -g.area)
+    near, least = SINGLE_LINE_MM / mm_per_pt, MIN_SIDE_MM / mm_per_pt
+    joined: list = []
+    while found:
+        g, rest, grew = found.pop(0), [], True
+        while grew:
+            grew, rest = False, []
+            reach = g.buffer(near, join_style=2)
+            for other in found:
+                if reach.intersects(other) and (other.area * m2 <= ISLAND_M2 and Polygon(g.exterior).contains(other) or reach.intersection(other.exterior).length >= least):
+                    g, grew = shapely.union_all([g, other]).buffer(near, join_style=2).buffer(-near, join_style=2), True
+                    g = max(_polygons(g), key=lambda x: x.area)
+                    reach = g.buffer(near, join_style=2)
+                else:
+                    rest.append(other)
+            found = rest
+        joined.append(Polygon(g.exterior, [h for h in g.interiors if Polygon(h).area * m2 > ISLAND_M2]))
+    joined = [g for g in joined if not any(o is not g and o.area > g.area and o.intersection(g).area > 0.9 * g.area for o in joined)]
+    return [g for g in joined if g.area * m2 >= MIN_SPACE_M2], whole
+
+
+def rooms_between_their_walls(regions: Sequence[Mapping[str, Any]], names: Sequence[Any], openings: Sequence[Mapping[str, Any]], drawings,
+                              envelope: Mapping[str, Any], *, mm_per_pt: float, region_of_interest=None) -> list[dict[str, Any]]:
+    regions = [dict(r) for r in regions]
+    if not _applies(mm_per_pt) or envelope.get("status") != "CANDIDATE" or not envelope.get("outer_ring_pdf_pts"):
+        return regions
+    import shapely
+    from shapely.geometry import Point, Polygon
+
+    from pb_residential_planted_ground import _with_shape
+
+    m2 = (mm_per_pt / 1000.0) ** 2
+    spaces, whole = _spaces(envelope, drawings, openings, region_of_interest, mm_per_pt)
+    shapes = {n: Polygon(r["polygon_pdf_pts"], [h for h in r.get("interior_hole_rings_pdf_pts") or () if len(h) > 2]).buffer(0)
+              for n, r in enumerate(regions) if len(r.get("polygon_pdf_pts") or ()) >= 3}
+    beyond = [g for s in shapes.values() for g in _polygons(s.difference(whole.buffer(2 * IN_LINE_MM / mm_per_pt, join_style=2))) if g.area * m2 >= MIN_PART_M2]
+    places = [*spaces, *beyond]
+    held = {n: [k for k, g in enumerate(places) if s.intersects(g) and s.intersection(g).area * m2 >= MIN_PART_M2] for n, s in shapes.items()}
+    run_on = {n for n, where in held.items() if len(where) > 1 and regions[n].get("role") == "named_region"}
+    printed = [(str(n[0]).strip(), Point(float(n[1]), float(n[2]))) for n in names or ()]
+    # a bed or a bath read as a cupboard, and the hollow of a thick wall
+    boxes = {n for n in shapes if str(regions[n].get("region_id")).startswith("cupboard-region") and not any(shapes[n].covers(at) for _said, at in printed)}
+    gone = {n for n in boxes if all(shapes[n].intersection(g).area < 0.3 * shapes[n].area for g in spaces)
+            or any(shapes[n].intersection(g).area > 0.9 * shapes[n].area and any(g.covers(at) for _said, at in printed) and g.area > 1.5 * shapes[n].area for g in spaces)}
+    for n, s in shapes.items():
+        if n in run_on or n in gone or regions[n].get("role") != "named_region" or len(held[n]) != 1:
+            continue
+        place = places[held[n][0]]
+        kept = max(_polygons(s.intersection(place.buffer(LINE_MM / mm_per_pt, join_style=2))), key=lambda g: g.area, default=s)
+        if s.area * 0.7 < kept.area < (1 - SPILT_SHARE) * s.area:           # it runs on into the wall
+            shapes[n], regions[n] = kept, _with_shape(regions[n], kept, m2)
+    beds = [shapes[n] for n in gone]
+    for n in list(shapes):
+        if n not in run_on and n not in gone and regions[n].get("role") == "named_region" and len(held[n]) == 1:
+            inside = [b for b in beds if b.intersection(places[held[n][0]]).area > 0.9 * b.area and b.buffer(3 * LINE_MM / mm_per_pt).intersects(shapes[n])]
+            if inside:
+                whole_room = shapely.union_all([shapes[n], *inside]).buffer(1.5, join_style=2).buffer(-1.5, join_style=2)
+                shapes[n] = max(_polygons(whole_room), key=lambda g: g.area)
+                regions[n] = _with_shape(regions[n], shapes[n], m2)
+    for n in gone:
+        shapes.pop(n)
+    for n in run_on:                                    # the last corner of a room cut up goes with the rest
+        held[n] = [k for k, g in enumerate(places) if shapes[n].intersection(g).area * m2 >= LEAST_PIECE_M2]
+    mine, new = {n: [] for n in run_on}, []
+    for k in sorted({k for n in run_on for k in held[n]}):
+        place = places[k]
+        others = [n for n, s in shapes.items() if n not in run_on and s.intersection(place).area > 0.5 * s.area]
+        owner = max(run_on, key=lambda n: shapes[n].intersection(place).area)
+        if not others:
+            mine[owner].append(place)
+            continue
+        loose = place.difference(shapely.union_all([shapes[n].buffer(0.3, join_style=2) for n in others]))
+        for piece in _polygons(loose):
+            if piece.area * m2 >= LEAST_PIECE_M2:
+                to = max(others, key=lambda n: (shapes[n].buffer(3 * LINE_MM / mm_per_pt).intersection(piece).area, -n))
+                grown = _polygons(shapely.union_all([shapes[to], piece]).buffer(1.0, join_style=2).buffer(-1.0, join_style=2).intersection(place))
+                if grown and max(grown, key=lambda g: g.area).area > shapes[to].area:
+                    shapes[to] = max(grown, key=lambda g: g.area)
+                    regions[to] = {**_with_shape(regions[to], shapes[to], m2), "room_basis": BASIS}
+    for n, r in enumerate(regions):
+        if n not in run_on:
+            if n not in gone:
+                new.append(r)
+            continue
+        both = [x.strip() for x in str(r.get("display_name") or "").split("/") if x.strip()]
+        said = [list(dict.fromkeys(x for x, at in printed if g.covers(at) and (x in both or len(x) < 30))) for g in mine[n]]
+        if not any(said):
+            best = max(range(len(mine[n])), key=lambda i: mine[n][i].area, default=None)
+            if best is None:
+                continue
+            said[best] = both
+        parts = sorted(zip(mine[n], said), key=lambda x: -x[0].area)
+        for small, inside in [x for x in parts if not x[1] and x[0].area * m2 < MIN_PART_M2]:          # a bath inside its rim, a machine in its recess
+            near = min((k for k, x in enumerate(parts) if x[0] is not small), key=lambda k: parts[k][0].distance(small), default=None)
+            if near is not None and (gap := parts[near][0].distance(small)) * mm_per_pt <= RIM_MM:
+                together = shapely.union_all([parts[near][0], small]).buffer(gap / 2 + 0.3, join_style=2).buffer(-gap / 2 - 0.3, join_style=2)
+                parts[near] = (max(_polygons(together), key=lambda g: g.area), parts[near][1])
+                parts = [x for x in parts if x[0] is not small]
+        for i, (place, inside) in enumerate(sorted(parts, key=lambda x: (not x[1], -x[0].area))):
+            part = {**_with_shape(r, place, m2), "region_id": r["region_id"] if i == 0 else f"{r['region_id']}-past-wall-{i}", "room_basis": BASIS, "labels": inside}
+            part["display_name"] = " / ".join(inside) if inside else f"Unlabelled space {i} — review"
+            if not inside:
+                part["role"] = "unclassified_enclosed_region"
+            new.append(part)
+    return new
+
+
+__all__ = ["openings_not_through_walls", "rooms_between_their_walls"]

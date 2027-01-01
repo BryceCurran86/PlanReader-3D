@@ -37,6 +37,12 @@ def _polygons(shape) -> list:
     return [g for g in getattr(shape, "geoms", [shape]) if g.geom_type == "Polygon" and not g.is_empty]
 
 
+def _carry_on(rings: list, start, end) -> None:
+    if rings[-1] and math.dist(rings[-1][-1], start) > 0.05:
+        rings.append([])
+    rings[-1] += [end] if rings[-1] else [start, end]
+
+
 def _grey_walls(drawings, mm_per_pt: float) -> list:
     """The filled shapes no wider than a wall, in the grey this sheet fills its walls with."""
     from shapely.geometry import Polygon, box
@@ -46,7 +52,7 @@ def _grey_walls(drawings, mm_per_pt: float) -> list:
         fill = d.get("fill")
         if not fill or max(fill) - min(fill) > 0.06 or not WALL_SHADES[0] <= sum(fill) / len(fill) <= WALL_SHADES[1]:
             continue
-        points = []
+        rings: list[list] = [[]]                # one fill can hold many walls, each its own ring
         for item in d.get("items") or ():
             if item[0] == "re":
                 r = item[1]
@@ -56,11 +62,10 @@ def _grey_walls(drawings, mm_per_pt: float) -> list:
                 corners = [q.ul, q.ur, q.lr, q.ll] if hasattr(q, "ul") else q
                 out.append(Polygon([tuple(c) for c in corners]).buffer(0))
             elif item[0] == "l":
-                points += [tuple(item[1]), tuple(item[2])]
+                _carry_on(rings, tuple(item[1]), tuple(item[2]))
             elif item[0] == "c":
-                points += [tuple(item[1]), tuple(item[4])]
-        if len(points) >= 3:
-            out.append(Polygon(points).buffer(0))
+                _carry_on(rings, tuple(item[1]), tuple(item[4]))
+        out += [Polygon(points).buffer(0) for points in rings if len(points) >= 3]
     return [g for shape in out for g in _polygons(shape) if g.area > 0 and g.buffer(-half, join_style=2).is_empty]
 
 

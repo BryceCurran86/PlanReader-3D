@@ -18,7 +18,9 @@ _NORTH_AMERICA = (
     (r"(?:SCREENED|COVERED|FRONT|REAR|BACK|SIDE)\s+PORCH", "PORCH"), (r"(?:COVERED\s+)?VERANDA", "VERANDAH"), (r"OPEN\s+TO\s+BELOW", "VOID"),
     (r"BRIDGE|CATWALK", "HALL"), (r"HIS|HERS", "WIR"), (r"ELEV\.|ELEVATOR", "LIFT"), (r"LOFT", "RETREAT"), (r"LANAI", "ALFRESCO"), (r"STOOP", "PORCH"), (r"MUD\s*(?:ROOM|RM\.?)", "MUD ROOM"),
 )
+_EVERYWHERE = ((r"EN[ -]SUITE(?:\s*(?:BATH|SHOWER)?\s*ROOM)?", "ENSUITE"), (r"HALLWAY", "HALL"), (r"CUP'?B?'?D", "CUPBOARD"))
 _UNITED_KINGDOM = (
+    (r"BATHROM", "BATHROOM"),
     (r"(?:AIRING|STORE|BOILER)\s+CUPBOARD|A/?C\s+CUPBOARD", "CUPBOARD"), (r"(?:BUILT[ -]IN\s+)?WARDROBES?", "ROBE"), (r"DRESSING(?:\s*(?:ROOM|AREA))?", "WIR"),
     (r"UTILITY(?:\s*ROOM)?", "LAUNDRY"), (r"(?:DOWNSTAIRS\s+)?CLOAK(?:S|ROOM)?|CLKS?", "POWDER"), (r"SNUG", "SITTING"), (r"RECEPTION(?:\s*ROOM)?|DRAWING\s*ROOM", "LIVING"),
     (r"CONSERVATORY|ORANGERY|GARDEN\s+ROOM", "SUN ROOM"), (r"LANDING", "HALL"), (r"BREAKFAST(?:\s+(?:ROOM|AREA))?", "MEALS"), (r"LARDER", "PANTRY"), (r"PLAY\s*ROOM|GAMES\s*ROOM", "RUMPUS"), (r"SHOWER\s*ROOM", "BATHROOM"),
@@ -29,7 +31,7 @@ _NEW_ZEALAND = (
     (r"BED", "BEDROOM"), (r"EN-?S", "ENSUITE"), (r"W/?D|W'?ROBE|WARDROBES?", "ROBE"), (r"SEP(?:ARATE)?\.?\s*(?:WC|TOILET)", "WC"), (r"DRESSING(?:\s*ROOM)?", "WIR"),
 )
 _BY_COUNTRY = {"US": _NORTH_AMERICA, "CA": _NORTH_AMERICA, "GB": _UNITED_KINGDOM, "NZ": _NEW_ZEALAND}
-_COMPILED = {c: tuple((re.compile(rf"{was}", re.IGNORECASE), now) for was, now in rows) for c, rows in _BY_COUNTRY.items()}
+_COMPILED = {c: tuple((re.compile(rf"{was}", re.IGNORECASE), now) for was, now in rows + _EVERYWHERE) for c, rows in _BY_COUNTRY.items()}
 _NEW_OR_EXISTING_RE = re.compile(r"^\((?:N|E|R|NEW|EX(?:IST(?:ING)?)?\.?)\)\s*", re.IGNORECASE)          # how a renovation marks what is new, existing or remodelled
 _NUMBER_AFTER_RE = re.compile(r"\s*#?\s*(\d{1,2})$")
 

@@ -1,0 +1,94 @@
+"""Rooms on overseas plans are parted by the walls between them (made-up house, no plan data)."""
+from pb_imperial_sheets import plans_from
+from pb_overseas_rooms import openings_not_through_walls, rooms_between_their_walls
+
+MM = 10.0                                                 # mm on the ground for each point on the sheet
+
+
+def _line(x0, y0, x1, y1, width=0.7):
+    return {"type": "s", "color": (0, 0, 0), "width": width, "items": [("l", (x0, y0), (x1, y1))]}
+
+
+def _box(x0, y0, x1, y1):
+    return [_line(x0, y0, x1, y0), _line(x1, y0, x1, y1), _line(x1, y1, x0, y1), _line(x0, y1, x0, y0)]
+
+
+def _house(doorway=True):
+    """8.3 m by 4.3 m outside; two rooms with a 100 mm wall between them and a door's gap in it."""
+    lines = _box(0, 0, 830, 430) + _box(30, 30, 800, 400)
+    for x in (400, 410):
+        lines += [_line(x, 30, x, 200), _line(x, 280, x, 400)] if doorway else [_line(x, 30, x, 400)]
+    if doorway:
+        lines += [_line(400, 200, 410, 200), _line(400, 280, 410, 280)]
+    return lines
+
+
+ENVELOPE = {"status": "CANDIDATE", "outer_ring_pdf_pts": [[0, 0], [830, 0], [830, 430], [0, 430], [0, 0]], "wall_stroke_pt": 0.7}
+NAMES = [("BEDROOM", 200, 200), ("BATHROOM", 600, 200)]
+
+
+def _region(name, x0, y0, x1, y1, rid="outlined-region-1"):
+    return {"region_id": rid, "display_name": name, "labels": name.split(" / "), "role": "named_region", "area_m2": (x1 - x0) * (y1 - y0) / 1e4,
+            "polygon_pdf_pts": [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]}
+
+
+def _rooms(regions, drawings, country="GB", names=NAMES, openings=()):
+    with plans_from(country):
+        return rooms_between_their_walls(regions, names, openings, drawings, ENVELOPE, mm_per_pt=MM)
+
+
+def test_two_rooms_read_as_one_are_cut_at_the_wall_though_its_doorway_was_not_read():
+    got = _rooms([_region("BEDROOM / BATHROOM", 30, 30, 800, 400)], _house())
+    assert sorted((r["display_name"], round(r["area_m2"])) for r in got) == [("BATHROOM", 14), ("BEDROOM", 14)]
+    assert len({r["region_id"] for r in got}) == 2
+
+
+def test_what_a_room_had_of_its_neighbour_goes_back_to_it():
+    got = _rooms([_region("BEDROOM", 30, 30, 600, 400), _region("BATHROOM", 600, 30, 800, 400, "outlined-region-2")], _house())
+    assert sorted((r["display_name"], round(r["area_m2"])) for r in got) == [("BATHROOM", 14), ("BEDROOM", 14)]
+
+
+def test_a_space_nothing_is_printed_in_is_marked_for_review_and_not_named():
+    got = _rooms([_region("BEDROOM", 30, 30, 800, 400)], _house(), names=NAMES[:1])
+    blank = [r for r in got if r["role"] != "named_region"]
+    assert [r["display_name"] for r in got if r["role"] == "named_region"] == ["BEDROOM"] and len(blank) == 1 and "review" in blank[0]["display_name"]
+
+
+def test_a_single_line_or_a_bed_parts_nothing():
+    drawings = _box(0, 0, 830, 430) + _box(30, 30, 800, 400) + [_line(400, 30, 400, 400)] + _box(100, 100, 250, 300) + _box(106, 106, 244, 294)
+    region = _region("BEDROOM / BATHROOM", 30, 30, 800, 400)
+    assert _rooms([region], drawings) == [region]
+
+
+def test_rooms_that_keep_to_their_walls_and_australian_plans_are_left_alone():
+    right = [_region("BEDROOM", 30, 30, 400, 400), _region("BATHROOM", 410, 30, 800, 400, "outlined-region-2")]
+    assert _rooms(right, _house()) == right
+    joined = [_region("BEDROOM / BATHROOM", 30, 30, 800, 400)]
+    assert _rooms(joined, _house(), country="AU") == joined
+
+
+def test_a_wide_gap_with_a_wall_across_it_is_no_opening():
+    wall = {"kind": "wall_gap_open", "bounds_pdf_pts": [200, 210, 600, 220]}
+    door = {"kind": "swing", "bounds_pdf_pts": [400, 200, 410, 280]}
+    clear = {"kind": "wall_gap_open", "bounds_pdf_pts": [100, 210, 300, 220]}
+    with plans_from("GB"):
+        assert openings_not_through_walls([wall, door, clear], _house(doorway=False), ENVELOPE, mm_per_pt=MM) == [door, clear]
+    with plans_from("AU"):
+        assert openings_not_through_walls([wall], _house(doorway=False), ENVELOPE, mm_per_pt=MM) == [wall]
+
+
+def test_one_fill_can_hold_several_walls():
+    from pb_overseas_outside_wall import _grey_walls
+
+    def ring(x0, y0, x1, y1):
+        c = [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)]
+        return [("l", a, b) for a, b in zip(c, c[1:])]
+
+    walls = _grey_walls([{"fill": (0.5, 0.5, 0.5), "items": ring(0, 0, 200, 10) + ring(0, 300, 200, 310)}], MM)
+    assert sorted(g.bounds for g in walls) == [(0, 0, 200, 10), (0, 300, 200, 310)]
+
+
+def test_ensuite_hallway_and_cupboard_as_written_overseas():
+    from pb_overseas_room_names import known_name
+
+    assert [known_name(n, "GB") for n in ("EN-SUITE", "HALLWAY", "CUP'D")] == ["ENSUITE", "HALL", "CUPBOARD"] and known_name("EN-SUITE", "AU") is None
