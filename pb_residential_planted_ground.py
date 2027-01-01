@@ -142,3 +142,57 @@ def decks_read_with_a_lobby(regions: Iterable[Mapping[str, Any]], words: Iterabl
         if entry or any(t in _COMMON_PARTS and shape.contains(Point(x, y)) for t, x, y in said):
             r["more_than_the_deck"] = True
     return out
+
+
+NO_NAME_OUTSIDE = "PATIO (no name on plan)"
+
+
+def spaces_parted_at_their_doors(regions: Iterable[Mapping[str, Any]], openings: Iterable[Mapping[str, Any]], names: Iterable[Sequence[Any]],
+                                 drawings: Sequence[Mapping[str, Any]], *, mm_per_pt: float) -> list[dict[str, Any]]:
+    """Two spaces read as one across a shut door are two: an entry hall is floor indoors, and the deck past its doors is not.
+
+    Each part keeps the names printed in it. A part with none is outdoors when planted beds are painted in it; otherwise it keeps the joint name."""
+    import math
+
+    from shapely.geometry import LineString, Point, Polygon
+
+    out: list[dict[str, Any]] = [dict(r) for r in regions]
+    if not mm_per_pt:
+        return out
+    m2, printed = (mm_per_pt / 1000.0) ** 2, [(str(n[0]), Point(float(n[1]), float(n[2]))) for n in names]
+    doors = []
+    for o in openings:
+        line = o.get("closed_line_pdf_pts") or ()
+        if o.get("opening_category") == "door" and o.get("detector") == "drawn_swing_arc" and len(line) == 2:
+            (x0, y0), (x1, y1) = line
+            if length := math.hypot(x1 - x0, y1 - y0):
+                ex, ey = (x1 - x0) * 350.0 / mm_per_pt / length, (y1 - y0) * 350.0 / mm_per_pt / length          # on into the jambs
+                doors.append((LineString(line), LineString([(x0 - ex, y0 - ey), (x1 + ex, y1 + ey)])))
+    done = []
+    for r in out:
+        ring = r.get("polygon_pdf_pts") or ()
+        both = [n.strip() for n in str(r.get("display_name") or "").split("/") if n.strip()]
+        if r.get("role") != "named_region" or len(ring) < 3 or len(both) < 2:
+            done.append(r)
+            continue
+        shape = Polygon(ring, [h for h in r.get("interior_hole_rings_pdf_pts") or () if len(h) > 2]).buffer(0)
+        parts = [shape]
+        for door, cut in doors:
+            if door.intersection(shape).length >= 0.8 * door.length:
+                split = [g for part in parts for g in _pieces(part.difference(cut.buffer(0.3, cap_style=2))) if g.area * m2 >= MIN_DECK_M2]
+                parts = split if len(split) > len(parts) else parts
+        if len(parts) < 2:
+            done.append(r)
+            continue
+        inside = [[n for n in both if any(said.upper() == n.upper() and g.covers(at) for said, at in printed)] for g in parts]
+        if sum(bool(n) for n in inside) < 2:                 # both names on one side of the door: nothing says what the other side is
+            done.append(r)
+            continue
+        green = [d for d in drawings if d.get("fill") and "f" in str(d.get("type")) and (d.get("fill_opacity") is None or d["fill_opacity"] > 0.9)]
+        for k, (g, said) in enumerate(sorted(zip(parts, inside), key=lambda x: (not x[1], -x[0].area))):
+            named = " / ".join(said)
+            if not said:
+                named = NO_NAME_OUTSIDE if _planted(g, green).area >= 0.1 * g.area else str(r["display_name"])
+            done.append({**_with_shape(r, g, m2), "region_id": r["region_id"] if k == 0 else f"{r['region_id']}-past-door-{k}",
+                         "display_name": named, "labels": said, "room_basis": "parted_at_a_shut_door"})
+    return done

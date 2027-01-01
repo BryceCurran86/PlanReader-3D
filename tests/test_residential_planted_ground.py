@@ -1,7 +1,7 @@
 import fitz
 import pytest
 
-from pb_residential_planted_ground import decks_read_with_a_lobby, decks_without_their_gardens
+from pb_residential_planted_ground import decks_read_with_a_lobby, decks_without_their_gardens, spaces_parted_at_their_doors
 
 MM = 35.2778          # 1:100
 GREEN, WHITE = (0.76, 0.85, 0.68), (1, 1, 1)
@@ -56,3 +56,39 @@ def test_a_large_deck_holding_the_lift_is_more_than_a_deck():
     assert decks_read_with_a_lobby([_space(0, 0, 0, 0, "MAIN ENTRY / DECK", ring=L_SHAPE)], [])[0]["more_than_the_deck"]
     assert "more_than_the_deck" not in decks_read_with_a_lobby([_space(0, 0, 0, 0, "VERANDAH", ring=L_SHAPE)], [])[0]      # a verandah round two sides of a house
     assert "more_than_the_deck" not in decks_read_with_a_lobby([_space(0, 0, 300, 300)], lift)[0]
+
+
+def _door(x, y0, y1, **more):
+    return {"opening_id": "d", "opening_category": "door", "detector": "drawn_swing_arc", "closed_line_pdf_pts": [[x, y0], [x, y1]], **more}
+
+
+HALL = [[0, 0], [300, 0], [300, 60], [0, 60]]
+NAMES = [("MAIN ENTRY", 250, 30), ("DECK", 30, 30)]
+
+
+def _parted(openings, names=NAMES, paint=(), name="MAIN ENTRY / DECK"):
+    return spaces_parted_at_their_doors([_space(0, 0, 0, 0, name, ring=HALL)], openings, names, _paint(*paint), mm_per_pt=MM)
+
+
+def test_an_entry_and_a_deck_past_its_door_are_two_spaces():
+    out = _parted([_door(100, 2, 58)])
+    assert sorted((r["display_name"], round(r["area_m2"])) for r in out) == [("DECK", 7), ("MAIN ENTRY", 15)]
+    assert len({r["region_id"] for r in out}) == 2
+
+
+def test_a_part_with_no_name_is_outdoors_only_with_beds_painted_in_it():
+    doors = [_door(100, 2, 58), _door(200, 2, 58)]
+    beds = (((100, 0, 200, 25), GREEN),)
+    assert {r["display_name"] for r in _parted(doors, paint=beds)} == {"DECK", "MAIN ENTRY", "PATIO (no name on plan)"}
+    assert {r["display_name"] for r in _parted(doors)} == {"DECK", "MAIN ENTRY", "MAIN ENTRY / DECK"}
+
+
+@pytest.mark.parametrize("openings,names,name", [
+    ([], NAMES, "MAIN ENTRY / DECK"),
+    ([_door(0, 2, 58)], NAMES, "MAIN ENTRY / DECK"),                                   # in the wall at the end
+    ([_door(100, 2, 30)], NAMES, "MAIN ENTRY / DECK"),                                 # the space runs on past the door
+    ([_door(100, 2, 58, opening_category="open_passage")], NAMES, "MAIN ENTRY / DECK"),
+    ([_door(100, 2, 58)], [("MAIN ENTRY", 250, 30), ("DECK", 220, 30)], "MAIN ENTRY / DECK"),
+    ([_door(100, 2, 58)], NAMES, "LIVING")])
+def test_a_space_no_door_shuts_across_stays_whole(openings, names, name):
+    assert [r["display_name"] for r in _parted(openings, names, name=name)] == [name]
