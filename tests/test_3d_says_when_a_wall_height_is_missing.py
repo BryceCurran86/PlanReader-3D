@@ -106,3 +106,17 @@ def test_the_job_sent_to_jobhub_is_priced_from_the_takeoff_not_the_assumed_walls
         server.shutdown()
         server.server_close()
     assert job["trades"] and {x["quantity"] for x in job["trades"]} == {10.0}
+
+
+def test_a_price_made_from_the_model_alone_names_the_assumed_walls():
+    def priced(design):
+        return exporter.recalculate_takeoff_from_vr_draft({"lines": []}, design, published_vr_draft=design)
+
+    bare, read = priced(house(plan(0))), priced(house(plan(0, 2700)))
+    named = {x["rate_key"] for x in bare["lines"] if "walls assumed 2,400 mm high" in x["trade"]}
+    assert named and named == {x["rate_key"] for x in bare["lines"]} & set(exporter.WALL_AREA_RATE_KEYS) and bare["priced_on_assumed_wall_height_mm"] == 2400.0
+    assert not any("assumed" in x["trade"] for x in read["lines"]) and read["priced_on_assumed_wall_height_mm"] is None
+    raised = house(plan(0))
+    for wall in raised["geometry"]["walls"]:
+        wall["heightM"] = 2.7
+    assert not any("assumed" in x["trade"] for x in priced(raised)["lines"])

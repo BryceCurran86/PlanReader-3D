@@ -2334,6 +2334,7 @@ def source_wall_height_mm(page_result: Mapping[str, Any]) -> float | None:
 # Owner's rule, 1 January 2027: a plan that prints no wall height stands in 3D at this one, marked as assumed. The take-off never measures with it.
 ASSUMED_3D_WALL_HEIGHT_MM = 2400.0
 ASSUMED_3D_WALL_HEIGHT = "assumed_standard_wall_height"
+WALL_AREA_RATE_KEYS = ("external_facade_cladding", "internal_walls_dry_plasterboard", "insulation_wall_batts")
 
 
 def assumed_wall_height_message(pages: Sequence[Mapping[str, Any]]) -> str:
@@ -3082,6 +3083,7 @@ def recalculate_takeoff_from_vr_draft(
     sub_dec = Decimal("0.00")
     existing_lines = list(base_live_costing.get("lines") or ())
     seen_keys: set[str] = set()
+    on_assumed_walls = False
     if existing_lines:
         for ln in existing_lines:
             rk = str(ln.get("rate_key") or "")
@@ -3098,7 +3100,10 @@ def recalculate_takeoff_from_vr_draft(
             sub_dec += lt
             new_lines.append({**dict(ln), "trade": str(ln.get("trade") or ln.get("item") or rk), "quantity": round(qty, 3), "unit_rate": round(rate, 2), "line_total": float(lt)})
     else:
-        # Generic AU residential ratebook fallback: build full live trade estimate directly from VR geometry
+        # Generic AU residential ratebook fallback: build full live trade estimate directly from VR geometry.
+        # With no take-off costing to go by, the walls are priced as they stand, so a height nobody printed is named on their lines.
+        on_assumed_walls = any((d.get("orderedGeometrySummary") or {}).get("heightAuthority") == ASSUMED_3D_WALL_HEIGHT for d in (published_vr_draft or {}, edited_vr_draft)) and any(
+            abs(float(w.get("heightM") or 0.0) * 1000.0 - ASSUMED_3D_WALL_HEIGHT_MM) < 1.0 for w in (edited_vr_draft.get("geometry") or {}).get("walls") or ())
         for rk, qty in live_qty_updates.items():
             if qty <= 0:
                 continue
@@ -3110,7 +3115,7 @@ def recalculate_takeoff_from_vr_draft(
             sub_dec += lt
             new_lines.append({
                 "rate_key": rk,
-                "trade": str(spec.get("label") or rk),
+                "trade": str(spec.get("label") or rk) + (f" (walls assumed {ASSUMED_3D_WALL_HEIGHT_MM:,.0f} mm high)" if on_assumed_walls and rk in WALL_AREA_RATE_KEYS else ""),
                 "unit": str(spec.get("unit") or "m²"),
                 "quantity": round(qty, 3),
                 "unit_rate": round(rate, 2),
@@ -3129,6 +3134,7 @@ def recalculate_takeoff_from_vr_draft(
         "schema_version": VR_ORDERED_EXPORTER_SCHEMA_VERSION,
         "recalculated_from_vr_draft": True,
         "geometry_metrics": metrics,
+        "priced_on_assumed_wall_height_mm": ASSUMED_3D_WALL_HEIGHT_MM if on_assumed_walls else None,
         "subtotal_ex_gst": float(sub_dec),
         "margin_amount": float(margin_amt),
         "gst_amount": float(gst_amt),

@@ -1624,6 +1624,7 @@ export function App() {
         gst_amount?: number;
         grand_total_inc_gst?: number;
         delta_inc_gst?: number;
+        priced_on_assumed_wall_height_mm?: number | null;
         lines?: Array<{ trade?: string; rate_key?: string; quantity?: number; unit?: string; unit_rate?: number; line_total?: number }>;
       };
       const tot = Number(d.grand_total_inc_gst ?? 0);
@@ -1637,7 +1638,7 @@ export function App() {
         lines: Array.isArray(d.lines) ? d.lines : [],
       });
       const deltaStr = Math.abs(del) >= 0.01 ? ` (${sign}$${del.toLocaleString("en-AU", { minimumFractionDigits: 2, maximumFractionDigits: 2 })})` : "";
-      setLiveQuoteSync(`Live Quote: $${tot.toLocaleString("en-AU", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} inc GST${deltaStr}`);
+      setLiveQuoteSync(`Live Quote: $${tot.toLocaleString("en-AU", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} inc GST${deltaStr}${d.priced_on_assumed_wall_height_mm ? ` · walls assumed ${d.priced_on_assumed_wall_height_mm.toLocaleString("en-AU")} mm` : ""}`);
     } catch {
       if (!silent) setLiveQuoteSync("Live server quote sync unavailable.");
     }
