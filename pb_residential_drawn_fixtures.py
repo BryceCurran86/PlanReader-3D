@@ -821,7 +821,9 @@ def _screened_showers(strokes, plan: "_Plan", taken: Sequence[Polygon], mm: floa
                 strip = (min(at, end), near, max(at, end), far) if up else (near, min(at, end), far, max(at, end))
                 body = box(*strip).buffer(-40.0 / mm)
                 pane = LineString([(at, max(a, near)), (at, min(b, far))] if up else [(max(a, near), at), (min(b, far), at)]).buffer(60.0 / mm, cap_style=2)
-                if plan.walls.intersection(pane).area > 0.35 * pane.area or room.buffer(-80.0 / mm).intersection(pane).area < 0.55 * pane.area:
+                back = -200.0 / mm if end > at else 200.0 / mm          # the side of the glass the room is on: a tray is often left out of the room's own floor
+                before = Point(pane.centroid.x + (back if up else 0), pane.centroid.y + (0 if up else back)).buffer(100.0 / mm)
+                if plan.walls.intersection(pane).area > 0.35 * pane.area or (room.buffer(-80.0 / mm).intersection(pane).area < 0.55 * pane.area and not before.intersection(room).area > 0.7 * before.area):
                     continue
                 if any(t.intersection(body).area > 0.02 * body.area or t.intersects(pane) for t in taken):          # a bath's edge or a cistern's back is no glass
                     continue
