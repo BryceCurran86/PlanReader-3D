@@ -1130,11 +1130,9 @@ def _with_plans_beside_elevations(doc: Any, decisions: tuple[SourceFloorPlanPage
 
 def _plan_beside(page: Any) -> Optional[str]:
     from pb_residential_ingestion_suite import _OUTLINED_ROOM_RE
-    from pb_residential_plan_beside_elevations import plan_part_of_sheet, within
+    from pb_residential_plan_beside_elevations import lettering_kept_as_text, plan_part_of_sheet, within
     from pb_shared_native_vector_inventory import shared_native_drawings
-    tokens = [{"text": " ".join("".join(str(s.get("text") or "") for s in line.get("spans") or ()).split()), "bbox": tuple(line["bbox"])}
-              for block in page_lettering(page).get("blocks") or () for line in block.get("lines") or ()]
-    tokens = [t for t in tokens if t["text"]]
+    tokens = lettering_kept_as_text(page)
     drawings = shared_native_drawings(page)
     if len(drawings) < _MIN_PLAN_LINEWORK:
         return None

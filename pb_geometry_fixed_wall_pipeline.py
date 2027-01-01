@@ -582,6 +582,9 @@ def _run_upright_geometry(pdf_path, *, expected_source_sha256=None, progress=lam
         # physical drawing. All real mixed drawing types remain blocked.
         # A plan drawn with its own elevations is read by itself where its part of the sheet can be told from theirs.
         beside_views=not structural_plan_with_legend_only(d)
+        if beside_views and route=='native_vector':                  # only the review reader can part them
+            route=routes[d.page_index]='outlined_vector_cad'
+            stages=_PageStageOrder(digest,d.page_index,route,progress)
         if beside_views and route!='outlined_vector_cad':
             reason='mixed_sheet_requires_isolation'
             reports.append(dict(page_index=d.page_index,status='ABSTAINED',reason=reason,

@@ -1334,6 +1334,7 @@ def trace_outlined_vector_floor_plan(
     read_at_mm_per_pt: Optional[float] = None,
     grey_walls: bool = False,
     beside_other_views: bool = False,
+    walls_by_their_faces: bool = False,
 ) -> dict[str, Any]:
     """General ISO-128 CAD wall + drawn-frame + ROI-OCR floor plan review tracer.
 
@@ -1422,7 +1423,8 @@ def trace_outlined_vector_floor_plan(
         from pb_residential_plan_beside_elevations import plan_part_of_sheet, small_building_beside_its_elevations, within
         if beside_other_views or small_building_beside_its_elevations(all_tokens):
             # the plan shares its sheet with elevations: read its own part of the sheet and nothing else
-            part = plan_part_of_sheet(page, all_tokens, sheet_drawings, _OUTLINED_ROOM_RE)
+            from pb_residential_plan_beside_elevations import lettering_kept_as_text
+            part = plan_part_of_sheet(page, [*lettering_kept_as_text(page), *all_tokens], sheet_drawings, _OUTLINED_ROOM_RE)
             if part is None:
                 return {
                     "page_index": page_index,
@@ -1580,7 +1582,7 @@ def trace_outlined_vector_floor_plan(
         # Openings are looked for in what is seen; the walls themselves are the whole ones, which close the rooms and the house better.
         cut_at_openings = whole_plan_as_seen(drw, find_swing_arcs(drw, mm_per_pt), page.get_text("words"), mm_per_pt=mm_per_pt, pictures=white_pictures(page, mm_per_pt=mm_per_pt))
         from pb_residential_one_weight_walls import walls_in_a_wall_pen
-        drw = walls_in_a_wall_pen(drw, mm_per_pt=mm_per_pt) or drw
+        drw = walls_in_a_wall_pen(drw, mm_per_pt=mm_per_pt, no_walls_found=walls_by_their_faces) or drw
         wall_ink = _source_wall_ink_candidate_drawings(drw)[0]
         named, _ = _collect_strips(wall_ink)
         dark = _collect_dark_painted_source_wall_strips(wall_ink)
@@ -1618,6 +1620,9 @@ def trace_outlined_vector_floor_plan(
         lettering = _lettering_boxes(all_tokens)
         bars = [p for p in bars if not _is_lettering(*p.bounds, lettering)]
 
+        if len(bars) < 4 and not walls_by_their_faces and len(room_anchors) >= 3 and walls_in_a_wall_pen(drw, mm_per_pt=mm_per_pt, no_walls_found=True):
+            return trace_outlined_vector_floor_plan(pdf_path, page_index, ocr_engine=ocr_engine, dpi_ocr=dpi_ocr, beside_other_views=beside_other_views,
+                                                    read_at_mm_per_pt=read_at_mm_per_pt, walls_by_their_faces=True)
         if len(bars) < 4:
             return {
                 "page_index": page_index,
@@ -2572,7 +2577,7 @@ def trace_outlined_vector_floor_plan(
             from pb_residential_grey_walls import grey_wall_tone
             if grey_wall_tone(sheet_drawings, mm_per_pt) is not None:
                 again = trace_outlined_vector_floor_plan(source, page_index, ocr_engine=ocr_engine, dpi_ocr=dpi_ocr, beside_other_views=beside_other_views,
-                                                         read_at_mm_per_pt=read_at_mm_per_pt, grey_walls=True)
+                                                         read_at_mm_per_pt=read_at_mm_per_pt, walls_by_their_faces=walls_by_their_faces, grey_walls=True)
                 if again.get("source_sha256") != digest or again.get("page_index") != page_index:
                     raise ValueError("outlined_vector_retry_source_identity_mismatch")
                 if again.get("status") == "CANDIDATE" and (again.get("exterior_wall_envelope") or {}).get("status") == "CANDIDATE":
@@ -2580,7 +2585,7 @@ def trace_outlined_vector_floor_plan(
         if scale_confirmed_by is None and not read_at_mm_per_pt:
             others = [by_rooms["mm_per_pt"]] if by_rooms else [v for v in printed_scales if abs(v / mm_per_pt - 1.0) > 0.01] if len(printed_scales) == 2 else []
             for other in others:
-                again = trace_outlined_vector_floor_plan(source, page_index, ocr_engine=ocr_engine, dpi_ocr=dpi_ocr, beside_other_views=beside_other_views, read_at_mm_per_pt=other)
+                again = trace_outlined_vector_floor_plan(source, page_index, ocr_engine=ocr_engine, dpi_ocr=dpi_ocr, beside_other_views=beside_other_views, walls_by_their_faces=walls_by_their_faces, read_at_mm_per_pt=other)
                 if (again.get("source_sha256") != digest or type(again.get("page_index")) is not int
                         or again.get("page_index") != page_index):
                     raise ValueError("outlined_vector_retry_source_identity_mismatch")

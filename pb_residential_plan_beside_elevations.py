@@ -109,6 +109,14 @@ def _widest_cut(kept, plans, rooms, others, inked, drawn):
     return best and best[1]
 
 
+def lettering_kept_as_text(page: Any) -> list[dict[str, Any]]:
+    """Each line of lettering the file holds as text. A reader of pictures may miss a title; the file does not."""
+    from pb_page_lettering import page_lettering
+    lines = [(" ".join("".join(str(s.get("text") or "") for s in line.get("spans") or ()).split()), line["bbox"])
+             for block in page_lettering(page).get("blocks") or () for line in block.get("lines") or ()]
+    return [{"text": text, "bbox": tuple(box)} for text, box in lines if text]
+
+
 def small_building_beside_its_elevations(tokens: Sequence[Mapping[str, Any]]) -> bool:
     """Whether a sheet titled only "Shed Plan" also draws the shed's elevations."""
     said = [" ".join(str(t["text"]).upper().split()) for t in tokens]
