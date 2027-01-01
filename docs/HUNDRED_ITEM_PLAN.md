@@ -67,10 +67,10 @@ An item is ticked only when it is coded, wired into the plan-reading order or th
 - [x] 51. Wall framing members: studs, noggings, plates by wall
 - [x] 52. Steel beams and posts from the structural plan and schedule
 - [x] 53. Timber beams, bearers and joists
-- [ ] 54. Footings: strip, pad and pier counts and volumes (partly done: posts, piers and pads are counted from their labels; no volumes, because no plan read so far prints pad or strip sizes)
+- [x] 54. Footings: strip, pad and pier counts and volumes, where the set prints a size (from a footing schedule, a sized note, or the pier symbol in the structural legend). No depth printed means a count and no volume
 - [x] 55. Bracing and tie-downs from the bracing plan
 - [x] 56. Block and brick counts by wall, for houses clad in one masonry material
-- [ ] 57. Retaining walls (partly done: counted where the site plan names them; lengths are not measured)
+- [ ] 57. Retaining walls (partly done: length read from a printed length, a named layer, the legend, or two lines drawn beside its own name; any other wall is only counted)
 - [x] 58. Lintels by opening from the lintel schedule
 - [x] 59. Reinforcement by slab and footing
 - [x] 60. Concrete order summary by pour
@@ -79,7 +79,7 @@ An item is ticked only when it is coded, wired into the plan-reading order or th
 - [x] 61. Tell two-way switches, isolators and weatherproof outlets apart
 - [x] 62. Points listed by room
 - [x] 63. Cable run allowance from the switchboard
-- [ ] 64. Lighting plan with no legend read from common symbols, marked for checking (not done: guessing symbols with no legend gives false counts)
+- [ ] 64. Lighting plan with no legend read from common symbols, marked for checking (not done: tried on 24 electrical sheets with their legends hidden, and round symbols gave 43 lights for 33, 57 for 23 and none for 18. Sheets with a printed count table but no legend are read. The rest are asked to be counted by hand)
 - [x] 65. Plumbing fixtures from the drawings, matched with the labels
 - [x] 66. Hot and cold and waste run allowances
 - [x] 67. Stormwater from the site drainage plan
@@ -89,7 +89,7 @@ An item is ticked only when it is coded, wired into the plan-reading order or th
 
 ## 8. Outside works and finishes
 - [x] 71. Site plan: driveway, paths, lawn and paving areas
-- [ ] 72. Fence and gate lengths (partly done: the lot boundary is measured; fence lines are not, because most plans draw them as broken hatching)
+- [ ] 72. Fence and gate lengths (partly done: the lot boundary is measured, and a fence is where it has a printed length, a named layer, a legend line, or one line beside a name that says it is new or how high it is)
 - [x] 73. Cladding by material on each elevation
 - [x] 74. Render and brick areas by elevation
 - [x] 75. Scaffold area and lengths

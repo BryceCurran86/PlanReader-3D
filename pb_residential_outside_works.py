@@ -11,7 +11,7 @@ import fitz
 from shapely.geometry import Point, Polygon
 
 from pb_residential_sheet_keys import in_a_key
-from pb_residential_site_lengths import lengths_on_site
+from pb_residential_site_lengths import lengths_on_site, scale_of_sheet
 from pb_shared_native_vector_inventory import page_text, shared_native_drawings
 
 SHEET_M2 = 2.4 * 1.2
@@ -225,7 +225,7 @@ def materials_by_elevation(doc: Any, pages: Sequence[int]) -> list[dict[str, Any
     return out
 
 
-_SURER = {"printed": 0, "layer": 1, "legend": 2}
+_SURER = {"printed": 0, "layer": 1, "legend": 2, "name": 3}
 
 
 def built_lengths(doc: Any, site_pages: Sequence[int]) -> dict[str, dict[str, Any]]:
@@ -235,10 +235,10 @@ def built_lengths(doc: Any, site_pages: Sequence[int]) -> dict[str, dict[str, An
         if not 0 <= i < len(doc):
             continue
         lines = _lines(doc[i])
-        scales = set(_SCALE_RE.findall(" ".join(t for t, _b, _a in lines)))
-        if len(scales) != 1:                     # which scale the wall is drawn at is not known
+        scale = scale_of_sheet(doc[i], lines)
+        if scale is None:                        # which scale the wall is drawn at is not known
             continue
-        for kind, got in lengths_on_site(doc[i], lines, int(scales.pop()) * 25.4 / 72.0).items():
+        for kind, got in lengths_on_site(doc[i], lines, scale * 25.4 / 72.0, in_a_key(doc[i])).items():
             if got["length_lm"] and (kind not in out or _SURER[got["basis"]] < _SURER[out[kind]["basis"]]):
                 out[kind] = {**got, "page": i + 1}
     return out
@@ -276,7 +276,7 @@ def add_outside_rows(add: Any, rows: Sequence[Mapping[str, Any]], takeoff: Mappi
                     note=f"On PDF page {page}. " + ("The length of all of them is on its own line" if "retaining" in (said.get("lengths") or {}) else "Measure its length there: the app could not tell which lines are the wall"))
     for kind, got in ((said.get("lengths") or {}) if once else {}).items():
         how = {"printed": f"The {got['runs']} {'length' if got['runs'] == 1 else 'lengths'} printed for it", "layer": "Traced along the lines the drawing file itself names as this",
-               "legend": "Traced where it is drawn the way the legend shows it"}[got["basis"]]
+               "legend": "Traced where it is drawn the way the legend shows it", "name": "Traced along the line its name is written beside. Check none is missing:"}[got["basis"]]
         left = f". Another {got['existing_lm']:g} m is there already and is left out" if got["existing_lm"] else ""
         add(f"site.{kind}_length", "Outside works", {"retaining": "Retaining walls, length", "fence": "Fences, length"}[kind], got["length_lm"], "lm", ({"retaining": "Landscaping", "fence": "Fencing"}[kind],),
             status=measured if got["basis"] == "printed" else estimate, note=f"{how} on PDF page {got['page']}{left}")
