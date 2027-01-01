@@ -16,7 +16,7 @@ WIDTH_OFF_MM = 45.0
 FRAME_MM = 170.0
 WALL_MM = (60.0, 400.0)
 BESIDE_MM = 900.0
-LEAST_GLASS_MM, WIDEST_GLASS_MM, CORNER_GLASS_MM = 400.0, 30000.0, 4200.0
+LEAST_GLASS_MM, WIDEST_GLASS_MM, CORNER_GLASS_MM, CORNER_WALL_MM = 400.0, 30000.0, 4200.0, 1200.0
 GLASS_IN_SOLID_WALL = "glass_between_jambs_where_the_solid_wall_stops"
 GARAGE_DOOR_MM = (2100.0, 6500.0)
 LEAST_DASHES_MM, DASH_MM, INTO_THE_GARAGE_MM = 1200.0, 700.0, 8000.0
@@ -112,7 +112,9 @@ def glass_in_solid_walls(segs, drawings, *, mm_per_pt: float) -> list[dict[str, 
             after, before = [s[2] for s in line if s[2] > b + 0.5], [s[3] for s in line if s[3] < a - 0.5]
             if after and min(after) - b <= WIDEST_GLASS_MM * pt:
                 gaps.append((lo, hi, b, min(after), 0))
-            # glass up to the building's corner: nothing but the corner post after it
+            # glass up to the building's corner: nothing but the corner post after it. A stub of wall is a door's pocket or a stair's rail post
+            if b - a < CORNER_WALL_MM * pt:
+                continue
             if not after:
                 gaps.append((lo, hi, b, b + CORNER_GLASS_MM * pt, 1))
             if not before:

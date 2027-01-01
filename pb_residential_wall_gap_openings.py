@@ -2417,7 +2417,10 @@ def detect_drawn_plan_openings(
         from pb_residential_sized_openings import garage_doors_drawn_open, glass_in_solid_walls, openings_by_their_size_code, without_what_is_read
 
         drawn_segs, said = [*_axis_segments(drawings, arc_paths), *_rect_edges(drawings)], [*words, *tag_words]
-        glass = lambda segs, _said, *, mm_per_pt: glass_in_solid_walls(segs, drawings, mm_per_pt=mm_per_pt)
+        def glass(segs, near, *, mm_per_pt):
+            return [dict(g, opening_category="robe_slider", named_by=robe) if g["opening_category"] == "sliding_door" and (
+                robe := robe_beside(g["bounds_pdf_pts"], near, mm_per_pt=mm_per_pt)) else g for g in glass_in_solid_walls(segs, drawings, mm_per_pt=mm_per_pt)]
+
         for reader in (openings_by_their_size_code, garage_doors_drawn_open, glass):
             read_so_far = [*(doors.get("openings") or ()), *others]
             others += [g for g in without_what_is_read(reader(drawn_segs, said, mm_per_pt=mm_per_pt), read_so_far)

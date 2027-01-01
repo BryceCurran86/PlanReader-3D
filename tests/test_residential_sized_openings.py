@@ -130,6 +130,8 @@ def test_glass_up_to_the_corner_of_the_building():
     segs = [_v(50.0, 100.0, 104.0), _v(98.0, 100.0, 104.0), _h(102.0, 51, 97)]
     assert [o["gap_width_mm"] for o in glass_in_solid_walls(segs, SOLID[:1], mm_per_pt=MM)] == [2400.0]
     assert not glass_in_solid_walls([_v(70.0, 100.0, 104.0), _v(98.0, 100.0, 104.0), _h(102.0, 71, 97)], SOLID[:1], mm_per_pt=MM)      # not against the wall
+    stub = [_solid(40, 100, 50, 104)]
+    assert not glass_in_solid_walls(segs, stub, mm_per_pt=MM)            # a stub of wall: a sliding door's pocket, or a rail at a stair
 
 
 def test_a_size_read_close_up_counts_only_at_a_window_that_wide():
