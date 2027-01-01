@@ -25,7 +25,7 @@ def _room(name, x=0.0):
 
 
 def test_a_name_nobody_knows_is_reported_and_a_lift_or_void_is_not():
-    assert names_the_lists_do_not_know([_room("MUD ROOM"), _room("BED 1"), _room("LIFT"), _room("VOID")]) == ["MUD ROOM"]
+    assert names_the_lists_do_not_know([_room("SNUGGERY"), _room("BED 1"), _room("LIFT"), _room("VOID")]) == ["SNUGGERY"]
 
 
 def test_a_void_with_doors_into_it_holds_a_hall():
