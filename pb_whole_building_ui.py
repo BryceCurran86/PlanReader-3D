@@ -152,7 +152,7 @@ def _whole_building_in_3d(st: Any, report: Mapping[str, Any], priced: Mapping[st
         st.info(no_vr)
         return
     for n, pages in enumerate(buildings_to_stack(report), 1):
-        words = ", ".join(str(p["page_index"] + 1) for p in pages)
+        words = ", ".join(dict.fromkeys(str(p["page_index"] + 1) for p in pages))
         if not st.button(f"Open the whole building in 3D (PDF pages {words})", key=f"whole_3d_{key}_{n}"):
             continue
         try:

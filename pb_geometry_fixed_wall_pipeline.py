@@ -717,6 +717,17 @@ def _run_upright_geometry(pdf_path, *, expected_source_sha256=None, progress=lam
         s=storeys.get(int(r['page_index'])) or {}
         if r.get('status')=='CANDIDATE' and s.get('level') is not None and s.get('shift_to_lowest_pts') is not None:
             r['storey_standing']=dict(level=int(s['level']),building=str(s.get('building') or ''),shift_to_lowest_pts=[round(float(v),3) for v in s['shift_to_lowest_pts']])
+    from pb_residential_storeys_on_one_sheet import storeys_on_this_sheet
+    with fitz.open(stream=payload,filetype='pdf') as sheet_doc:
+        for r in reports:                   # two storeys of one house beside each other on the sheet: one slab and one roof, not two
+            if r.get('status')!='CANDIDATE' or not (r.get('exterior_wall_envelope') or {}).get('other_outer_rings_pdf_pts'): continue
+            if 'level' in (storeys.get(int(r['page_index'])) or {}): continue
+            native=sheet_doc[r['page_index']].get_text('words')
+            beside=storeys_on_this_sheet(r,[*native,*(r.get('ocr_words') or ())])
+            if not beside: continue
+            r['storeys_on_this_sheet']=beside
+            if beside['shift_upper_to_lower_pts']:
+                for k in ('may_count_twice','stacking_unproven'): storeys.get(int(r['page_index']),{}).pop(k,None)
     opening_heights=None
     for slot,d,stages,result,dimension_stage in awaiting_evidence:
         try:

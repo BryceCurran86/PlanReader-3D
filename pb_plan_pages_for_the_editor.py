@@ -50,8 +50,10 @@ def plan_pages_for_the_editor(report: Optional[Mapping[str, Any]], pages: Sequen
     from pb_vr_ordered_geometry_exporter import takeoff_reference
 
     summary = design.get("orderedGeometrySummary") or {}
-    by_page = {int(p.get("page_index", 0)) + 1: p for p in pages}
-    storeys = [sizes_not_read(by_page[s["page"]]) for s in takeoff_reference(pages, design)["storeys"]]
+    by_page: dict[int, dict[str, str]] = {}
+    for p in pages:                      # two storeys drawn on one sheet share its page
+        by_page.setdefault(int(p.get("page_index", 0)) + 1, {}).update(sizes_not_read(p))
+    storeys = [by_page[s["page"]] for s in takeoff_reference(pages, design)["storeys"]]
     return {
         "pages": pages_in_the_set(report),
         "sizesNotRead": storeys,

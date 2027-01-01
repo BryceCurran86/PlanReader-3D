@@ -847,22 +847,26 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                                 import json as _vr_json
                                 from pb_vr_ordered_geometry_exporter import (
                                     assumed_wall_height_message,
+                                    build_multistorey_vr_design_from_ordered_geometry,
                                     build_vr_editable_design_from_ordered_geometry,
                                     build_vr_scene_manifest_from_ordered_geometry,
                                     takeoff_reference,
                                 )
+                                from pb_residential_storeys_on_one_sheet import each_storey
+                                _vr_pages = each_storey(page)          # two storeys drawn beside each other stand one on the other
                                 _vr_manifest = build_vr_scene_manifest_from_ordered_geometry(
-                                    page,
+                                    _vr_pages[0],
                                     workspace_id=f"ws-{workspace_id}",
                                     project_id=f"PR-{workspace_id}",
                                     for_editable_overlay=True,
                                 )
-                                _vr_design = build_vr_editable_design_from_ordered_geometry(page, _vr_manifest)
-                                _vr_manifest["takeoffReference"] = {"storeys": takeoff_reference([page])["storeys"][:1]}
+                                _vr_design = (build_multistorey_vr_design_from_ordered_geometry({**report, "pages": _vr_pages}, _vr_manifest) if len(_vr_pages) > 1
+                                              else build_vr_editable_design_from_ordered_geometry(page, _vr_manifest))
+                                _vr_manifest["takeoffReference"] = {"storeys": takeoff_reference(_vr_pages)["storeys"][:len(_vr_pages)]}
                                 from pb_plan_questions import share_from_the_plan
                                 _vr_manifest["readFromPlan"] = share_from_the_plan([page])
                                 from pb_plan_pages_for_the_editor import plan_pages_for_the_editor
-                                _vr_manifest["planPages"] = plan_pages_for_the_editor(report, [page], _vr_design)
+                                _vr_manifest["planPages"] = plan_pages_for_the_editor(report, _vr_pages, _vr_design)
                                 _vr_sum = _vr_design.get("orderedGeometrySummary") or {}
                                 _vr_ready = bool(_vr_design["geometry"]["walls"])
                                 if not _vr_ready:

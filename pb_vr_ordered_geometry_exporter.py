@@ -3221,7 +3221,10 @@ def buildings_to_stack(report: Mapping[str, Any]) -> list[list[Mapping[str, Any]
         at = p.get("storey_standing")
         if p.get("status") == "CANDIDATE" and not p.get("already_drawn_on") and at:
             found.setdefault(str(at.get("building") or ""), {}).setdefault(int(at["level"]), p)
-    return [[storeys[k] for k in sorted(storeys)] for storeys in found.values() if len(storeys) > 1]
+    from pb_residential_storeys_on_one_sheet import each_storey
+
+    beside = [each_storey(p) for p in report.get("pages") or () if p.get("status") == "CANDIDATE" and not p.get("already_drawn_on") and not p.get("storey_standing")]
+    return [*([storeys[k] for k in sorted(storeys)] for storeys in found.values() if len(storeys) > 1), *(two for two in beside if len(two) > 1)]
 
 
 def _levels_drawn_here(page: Mapping[str, Any]) -> int:
