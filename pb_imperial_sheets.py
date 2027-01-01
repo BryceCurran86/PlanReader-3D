@@ -275,7 +275,7 @@ def sheets_in_millimetres(payload: bytes, country: Optional[str] = None) -> tupl
     with fitz.open(stream=payload, filetype="pdf") as doc:
         sheets = {page.number: _lines(page) for page in doc}
         in_feet = {n for n, lines in sheets.items() if drawn_in_feet(line["text"] for line in lines)}
-        words_of = country if country in ("US", "CA", "GB") else "US" if in_feet else None
+        words_of = country if country in ("US", "CA", "GB", "NZ") else "US" if in_feet else None
         for page in doc if in_feet or words_of else ():
             lines = sheets[page.number]
             # the other sheets of the set are in feet too, unless they print a metric scale

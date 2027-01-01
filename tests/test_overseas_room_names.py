@@ -62,3 +62,11 @@ def test_the_upper_floor_of_an_american_house():
     said = {"(OPEN TO BELOW)": "VOID", "BRIDGE": "HALL", "HIS": "WIR", "HERS": "WIR", "ELEV.": "LIFT", "(N) COVERED VERANDA": "VERANDAH", "(R) DEN": "STUDY", "SIDE PORCH": "PORCH"}
     assert {k: known_name(k, "US") for k in said} == said
     assert all(known_name(k, "US") is None for k in ("(OPEN TO ABOVE)", "ELEV. 100'-0\"", "BRIDGE BEAM", "HIS SINK")) and known_name("BRIDGE", "AU") is None
+
+
+def test_the_short_names_on_a_new_zealand_plan():
+    from pb_overseas_room_names import known_name
+
+    assert [known_name(said, "NZ") for said in ("bed04", "En-s", "WD", "Laundry")] == ["BEDROOM 4", "ENSUITE", "ROBE", None]
+    assert known_name("W/D", "US") is None                     # a washer and dryer there
+    assert known_name("bed04", None) is None and known_name("bed04", "AU") is None

@@ -1,4 +1,4 @@
-"""Room names used in America, Canada and the United Kingdom, in the words the plan reading knows.
+"""Room names used in America, Canada, the United Kingdom and New Zealand, in the words the plan reading knows.
 
 The reading sorts rooms by Australian names: a robe is a cupboard, a laundry is a wet area. ``known_name`` gives that name for a label read on
 a plan from elsewhere, and ``on_the_plan`` gives the customer their own word back.
@@ -24,7 +24,10 @@ _UNITED_KINGDOM = (
     (r"CONSERVATORY|ORANGERY|GARDEN\s+ROOM", "SUN ROOM"), (r"LANDING", "HALL"), (r"BREAKFAST(?:\s+(?:ROOM|AREA))?", "MEALS"), (r"LARDER", "PANTRY"), (r"SHOWER\s*ROOM", "BATHROOM"),
     (r"BOX\s*ROOM", "STORE"), (r"(?:KITCHEN|KIT)\s*/\s*DINER", "KITCHEN / DINING"), (r"(?:LIVING|LOUNGE)\s*/\s*DINER", "LIVING / DINING"),
 )
-_BY_COUNTRY = {"US": _NORTH_AMERICA, "CA": _NORTH_AMERICA, "GB": _UNITED_KINGDOM}
+_NEW_ZEALAND = (
+    (r"BED", "BEDROOM"), (r"EN-?S", "ENSUITE"), (r"W/?D|W'?ROBE|WARDROBES?", "ROBE"), (r"SEP(?:ARATE)?\.?\s*(?:WC|TOILET)", "WC"), (r"DRESSING(?:\s*ROOM)?", "WIR"),
+)
+_BY_COUNTRY = {"US": _NORTH_AMERICA, "CA": _NORTH_AMERICA, "GB": _UNITED_KINGDOM, "NZ": _NEW_ZEALAND}
 _COMPILED = {c: tuple((re.compile(rf"{was}", re.IGNORECASE), now) for was, now in rows) for c, rows in _BY_COUNTRY.items()}
 _NEW_OR_EXISTING_RE = re.compile(r"^\((?:N|E|R|NEW|EX(?:IST(?:ING)?)?\.?)\)\s*", re.IGNORECASE)          # how a renovation marks what is new, existing or remodelled
 _NUMBER_AFTER_RE = re.compile(r"\s*#?\s*(\d{1,2})$")
@@ -39,7 +42,7 @@ def known_name(label: str, country: Optional[str]) -> Optional[str]:
     plain = said[:numbered.start()] if numbered else said
     for was, now in _COMPILED.get(country or "", ()):
         if was.fullmatch(plain) or was.fullmatch(plain.rstrip(".")):
-            return now + (f" {numbered.group(1)}" if numbered else "") if now != plain.upper() else None
+            return now + (f" {int(numbered.group(1))}" if numbered else "") if now != plain.upper() else None
     return None
 
 
