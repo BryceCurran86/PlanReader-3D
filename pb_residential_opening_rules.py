@@ -454,7 +454,7 @@ def bind_opening_wall_hosts(
         elif len(adj_ids) == 1:
             row["host_wall_id"] = f"wall-host:{adj_ids[0]}|EXTERIOR"
             row["wall_location"] = "external"
-            wide = float(row.get("width_mm") or row.get("measured_opening_width_mm") or 0.0)
+            wide = _width_found(row, mm_per_pt)
             if row.get("opening_category") == "open_passage" and "GARAGE" in adj_names[0].upper() and 2100.0 <= wide <= 6500.0:
                 row.update(opening_category="garage_door", named_by="GARAGE")      # the way in for the car, whatever kind of door is fitted
             row["adjacent_room_ids"] = adj_ids
@@ -488,7 +488,25 @@ def bind_opening_wall_hosts(
         if outer_wall is not None and mm_per_pt:
             _place_on_outer_wall(row, outer_wall, regions, float(mm_per_pt))
         hosted.append(row)
+    _the_way_in_to_a_garage(hosted, mm_per_pt)
     return hosted
+
+
+def _width_found(row: Mapping[str, Any], mm_per_pt: Optional[float]) -> float:
+    """An opening's width as read, or else as drawn."""
+    b = row.get("bounds_pdf_pts") or (0.0, 0.0, 0.0, 0.0)
+    return float(row.get("width_mm") or row.get("measured_opening_width_mm") or max(float(b[2]) - float(b[0]), float(b[3]) - float(b[1])) * float(mm_per_pt or 0.0))
+
+
+def _the_way_in_to_a_garage(hosted: list[dict[str, Any]], mm_per_pt: Optional[float] = None) -> None:
+    """A garage no door was found for, with an opening a car fits through in its outside wall, and no window tag on it: that is its door."""
+    alone = [r for r in hosted if len(r.get("adjacent_room_names") or ()) == 1 and "GARAGE" in str(r["adjacent_room_names"][0]).upper()]
+    with_a_door = {r["adjacent_room_ids"][0] for r in alone if r.get("opening_category") == "garage_door"}
+    for r in alone:
+        wide = _width_found(r, mm_per_pt)
+        if (r["adjacent_room_ids"][0] not in with_a_door and r.get("opening_category") in ("window", "door") and 2400.0 <= wide <= 6500.0
+                and not re.match(r"[GFUL]?W", str(r.get("label") or "").strip().upper())):
+            r.update(opening_category="garage_door", named_by="GARAGE")
 
 
 _LIFT_OFF_HINGE_RE = re.compile(r"\bLIFT[\s-]?OFF\s+HINGES?\b|\bLOH\b", re.IGNORECASE)
