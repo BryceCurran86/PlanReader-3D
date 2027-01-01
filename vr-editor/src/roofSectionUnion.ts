@@ -152,31 +152,3 @@ export function roofJoinTrim(join:RoofJoin,fasciaDepth:number):V[]{
  const A=off(a,-1),B=off(b,-1),C=off(b,1),D=off(a,1);
  return [A,B,C,A,C,D];
 }
-
-/** Open trough profiles with shared mitered corner cross sections.
- * Only actual draining perimeter edges participate; no hydraulic design. */
-export function roofGutterMeshes(joins:readonly RoofJoin[],width:number,depth:number):V[]{
- if(!Number.isFinite(width)||!Number.isFinite(depth)||width<=0||depth<=0)return [];
- const runs=joins.filter(j=>j.drains&&j.outward&&j.kind==="fascia"),out:V[]=[];
- const same=(a:V,b:V)=>Math.hypot(a[0]-b[0],a[1]-b[1],a[2]-b[2])<1e-6;
- const profile=[[.015,0],[width,0],[width,-depth],[.015,-depth]];
- const ring=(run:RoofJoin,p:V,other?:RoofJoin):V[]=>{
-  const [nx,nz]=run.outward!;
-  return profile.map(([w,h])=>{
-   let x=w*nx,z=w*nz;
-   if(other){const [mx,mz]=other.outward!,dot=nx*mx+nz*mz,den=1-dot*dot;
-    if(den>1e-8){const a=w*(1-dot)/den;x=a*(nx+mx);z=a*(nz+mz);if(Math.hypot(x,z)>4*w){x=w*nx;z=w*nz;}}
-   }
-   return [p[0]+x,p[1]+h,p[2]+z] as V;
-  });
- };
- const quad=(a:V,b:V,c:V,d:V)=>out.push(a,b,c,a,c,d);
- for(const run of runs){
-  const before=runs.filter(r=>r!==run&&same(r.b,run.a)),after=runs.filter(r=>r!==run&&same(r.a,run.b));
-  const a=ring(run,run.a,before.length===1?before[0]:undefined),b=ring(run,run.b,after.length===1?after[0]:undefined);
-  for(const [i,j] of [[0,3],[3,2],[2,1]])quad(a[i],b[i],b[j],a[j]);
-  if(before.length!==1)quad(a[0],a[1],a[2],a[3]);
-  if(after.length!==1)quad(b[3],b[2],b[1],b[0]);
- }
- return out;
-}

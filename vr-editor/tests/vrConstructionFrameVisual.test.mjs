@@ -29,7 +29,8 @@ test("rectangular and irregular shell framing remains clipped to supported surfa
  const group=nominalShellFraming(shell);
  for(const kind of ["roof-frame","ceiling-frame"])assert.ok(group.children.some(x=>x.userData.constructionAccessory===kind));
  const irregular=connectedDraftShell(ring([[0,0],[6,0],[6,2],[3,2],[3,4],[0,4]]),settings);
- assert.equal(nominalShellFraming(irregular).children.length,2);
+ const frames=nominalShellFraming(irregular).children;
+ assert.equal(frames.length,3);assert.equal(frames.filter(x=>x.material.metalness>.2).length,1);   // the two timber sets and their nail plates
  const surface=irregular.surfaces.find(s=>s.kind==="ceiling");
  const members=clippedSurfaceMembers(surface.vertices,[1,0]);assert.ok(members.length>2);
  for(const m of members){const x=(m.a[0]+m.b[0])/2,z=(m.a[2]+m.b[2])/2;assert.ok(!(x>3+1e-6&&z>2+1e-6));if(z>2+1e-6)assert.ok(Math.max(m.a[0],m.b[0])<=3+1e-6);}
