@@ -99,7 +99,7 @@ def render_whole_building(st: Any, source: Any, report: Mapping[str, Any], *, jo
     _site(st, priced, job, key)
     if not hasattr(st, "download_button") or not hasattr(st, "button"):
         return
-    _whole_building_in_3d(st, report, priced, job, key)
+    _whole_building_in_3d(st, report, priced, job, key, source)
     st.write("**Take it with you**")
     st.caption("One download with the client quote, a price request for each trade, supplier orders in packs, the marked-up plans, the take-off by trade and by room, and what to check first.")
     ready = f"job_pack_{key}_{source.digest}"
@@ -134,7 +134,16 @@ def _site(st: Any, priced: Mapping[str, Any], job: str, key: str) -> None:
             st.dataframe([r for r in against_site(lines, used) if r["Used on site"] is not None], use_container_width=True, hide_index=True)
 
 
-def _whole_building_in_3d(st: Any, report: Mapping[str, Any], priced: Mapping[str, Any], job: str, key: str) -> None:
+def _plan_under_it(source: Any, report: Mapping[str, Any], design: Mapping[str, Any]) -> Any:
+    from pb_plan_picture_for_the_editor import plan_pictures
+
+    try:
+        return plan_pictures(source.path.read_bytes(), report, design)
+    except (OSError, ValueError, KeyError, RuntimeError, AttributeError):
+        return None                             # the house is published without its plan rather than not at all
+
+
+def _whole_building_in_3d(st: Any, report: Mapping[str, Any], priced: Mapping[str, Any], job: str, key: str, source: Any = None) -> None:
     """One 3D model of all the storeys, for each building whose storeys are known to stand one over another."""
     from pb_company_plan import vr_not_included
     from pb_vr_ordered_geometry_exporter import assumed_wall_height_message, buildings_to_stack
@@ -155,7 +164,7 @@ def _whole_building_in_3d(st: Any, report: Mapping[str, Any], priced: Mapping[st
                 raise ValueError("no walls could be placed for these plans")
             company_id = st.session_state.get("company_id") if hasattr(st, "session_state") else None
             made = publish_workspace_to_local_vr(f"ws-{job}-building-{n}", manifest=manifest, design_draft=design, base_live_costing=whole_cost({**priced, "pages": [
-                p for p in priced["pages"] if p.get("page_index") in {q["page_index"] for q in pages}]}), organization_id=company_id)
+                p for p in priced["pages"] if p.get("page_index") in {q["page_index"] for q in pages}]}), organization_id=company_id, plan_picture=_plan_under_it(source, report, design))
         except (ValueError, OSError, KeyError) as exc:
             st.error(f"The building could not be put together: {exc}")
             continue

@@ -16,6 +16,7 @@ import http.server
 import json
 import mimetypes
 import os
+import re
 import socket
 import ssl
 import threading
@@ -232,6 +233,7 @@ def publish_workspace_to_local_vr(
     base_live_costing: Optional[Mapping[str, Any]] = None,
     workspaces_root: Path | str = VR_WORKSPACES_ROOT,
     organization_id: int | str | None = None,
+    plan_picture: Optional[tuple[Optional[Mapping[str, Any]], Mapping[str, bytes]]] = None,
 ) -> dict[str, Any]:
     """Write review_scene.json, editable_design_copy.json, and base_costing.json into the live VR workspace folder (T72)."""
     org = normalize_company_id(organization_id)
@@ -275,6 +277,15 @@ def publish_workspace_to_local_vr(
     from planreader_performance.parallel_and_serializer import quantize_vr_payload
 
     write_vr_owner(ws_dir, org)
+    for old in ws_dir.glob("plan_picture_*.png"):                    # the last plan's
+        old.unlink(missing_ok=True)
+    m_copy.pop("planPicture", None)
+    if plan_picture and plan_picture[0]:
+        from pb_plan_picture_for_the_editor import picture_url
+
+        for name, png in plan_picture[1].items():
+            (ws_dir / name).write_bytes(png)
+        m_copy["planPicture"] = {"storeys": [{**s, "url": picture_url(slug, s["page"])} for s in plan_picture[0]["storeys"]]}
     (ws_dir / "review_scene.json").write_text(quantize_vr_payload(m_copy, decimals=3, strip_nulls=False), encoding="utf-8")
     (ws_dir / "editable_design_copy.json").write_text(quantize_vr_payload(d_copy, decimals=3, strip_nulls=False), encoding="utf-8")
     (ws_dir / PUBLISHED_DESIGN).unlink(missing_ok=True)
@@ -652,6 +663,19 @@ def create_vr_handler(
                     self._send_json(404, {"error": f"workspace '{ws}' not found"})
                     return
                 self._send_json(200, json.loads((wdir / "review_scene.json").read_text(encoding="utf-8")))
+                return
+            picture = re.fullmatch(r"/api/editor/workspaces/([^/]+)/plan-picture/(\d{1,4})", path)
+            if picture:
+                wdir = _discover_workspace_dir(picture[1], extra_roots)
+                allowed, _ = self._authorize_workspace(picture[1], wdir)
+                if not allowed:
+                    self._send_json(403, {"error": "This 3D house belongs to another company."})
+                    return
+                shown = wdir / f"plan_picture_{int(picture[2])}.png" if wdir else None
+                if shown is None or not shown.is_file():
+                    self._send_json(404, {"error": "No picture of that plan."})
+                    return
+                self._send_bytes(200, "image/png", shown.read_bytes(), cache_control="private, no-cache")
                 return
             if path.startswith("/api/editor/workspaces/") and path.endswith("/draft"):
                 ws = path.split("/api/editor/workspaces/", 1)[1].rsplit("/draft", 1)[0].strip("/")

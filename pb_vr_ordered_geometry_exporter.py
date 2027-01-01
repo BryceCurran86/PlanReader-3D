@@ -2912,6 +2912,8 @@ def build_vr_editable_design_from_ordered_geometry(
             "roofMode": "split" if (shell.get("roofOptions") or {}).get("sections") else shell["roof"],
             "roofPitchDeg": shell["pitchDeg"] if roof_mode != "off" else None,
             "doorsCoveredOver": 0,
+            # a point of the sheet lies in the model at point x metresPerPt - from
+            "planFrames": [{"levelId": "level-1", "page": int(page_result.get("page_index") or 0), "metresPerPt": scale_m, "fromX": ox, "fromZ": oy}],
         },
     }
 
@@ -3235,6 +3237,7 @@ def build_multistorey_vr_design_from_ordered_geometry(
     copies = [(k, n) for k, p in enumerate(candidates) for n in range(_levels_drawn_here(p))][1:]      # "LEVEL 1-3" is one plan and three storeys
     subs: dict[int, dict[str, Any]] = {0: base_design}
     left_out: list[int] = []
+    frames = list(base_design["orderedGeometrySummary"].get("planFrames") or ())
     top_page, top_level = 0, "level-1"
     items_left_out = 0
     for lvl_idx, (k, _copy) in enumerate(copies, start=2):
@@ -3259,6 +3262,9 @@ def build_multistorey_vr_design_from_ordered_geometry(
             "heightM": round(max(2.0, min(6.0, sub_h)), 3),
             "floorDepthM": 0.30,
         })
+        for f in subs[k]["orderedGeometrySummary"].get("planFrames") or ():
+            own = frames[0] if k == 0 else f
+            frames.append({**own, "levelId": lvl_id, "fromX": round(own["fromX"] - moves[k][0], 4), "fromZ": round(own["fromZ"] - moves[k][1], 4)})
         renamed: dict[str, str] = {}
         for w in walls:
             w2 = dict(w)
@@ -3295,6 +3301,7 @@ def build_multistorey_vr_design_from_ordered_geometry(
     base_design["catalogue"]["items"] = all_items
     shell = base_design["shell"]
     summary = base_design["orderedGeometrySummary"]
+    summary["planFrames"] = frames
     top_shell = subs[top_page]["shell"]
     traced = [] if left_out or not design_storeys else list((top_shell.get("roofOptions") or {}).get("sections") or ())
     measured = subs[top_page]["orderedGeometrySummary"].get("roofAuthority") == "slopes_traced_on_the_roof_plan"

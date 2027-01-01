@@ -407,6 +407,16 @@ def ordered_audit_picture(session, source, report, page_index, item, close_up):
     return _session_cache(session).get_or_compute(source.cache_key("ordered-audit-item-" + what, page_index), draw)
 
 
+def _picture_under_the_house(source, report, design):
+    """The plan to lay under the 3D house. The house is published without it rather than not at all."""
+    from pb_plan_picture_for_the_editor import plan_pictures
+
+    try:
+        return plan_pictures(source.path.read_bytes(), report, design)
+    except (OSError, ValueError, KeyError, RuntimeError):
+        return None
+
+
 def _import_rates(st, company_db, saved_rb, key):
     """A price list read, checked on screen, then saved for this company only."""
     from pb_company_ratebook import changes_from, import_history, price_list_template, read_price_list, save_price_list
@@ -894,6 +904,7 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                                         design_draft=_vr_design,
                                         base_live_costing=live_cost,
                                         organization_id=_company_id,
+                                        plan_picture=_picture_under_the_house(source, report, _vr_design),
                                     )
                                     st.success(
                                         f"Published to live VR server! Desktop: {_pub['desktop_url']} | "
