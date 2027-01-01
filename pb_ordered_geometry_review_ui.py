@@ -55,13 +55,18 @@ _REVIEW_CACHE_REVISION = "8"    # raise it when the reading changes, so a saved 
 
 
 def registered_review_source(path, *, workspace_id, document_id, registered_sha):
+    from pb_plan_pictures import is_picture, pdf_of_picture
+
     source = Path(path) if path else None
-    if source is None or source.suffix.lower() != ".pdf" or not source.is_file():
-        raise ValueError("Registered original PDF required.")
+    if source is None or not (source.suffix.lower() == ".pdf" or is_picture(source)) or not source.is_file():
+        raise ValueError("Registered original PDF required. A photo or picture of the plan (JPG, PNG or TIFF) can be read too.")
     digest = sha256(source.read_bytes()).hexdigest()
     expected = str(registered_sha or "").strip().lower()
     if expected and expected != digest:
         raise ValueError("Original PDF changed since registration.")
+    if is_picture(source):                       # the picture itself was checked; from here on it is the sheet made from it
+        source = pdf_of_picture(source)
+        digest = sha256(source.read_bytes()).hexdigest()
     return ReviewSource(source, digest, int(workspace_id), int(document_id))
 
 
@@ -290,7 +295,7 @@ def ordered_review_report(session, source, *, launch=False, refresh=False, progr
     typed_openings = {**usual, **entered_opening_heights(source)}
     from pb_plan_editor_ui import corrections_kept
     put_right = corrections_kept(source.digest)
-    answered = {k: v for k, v in house_answers_kept(source).items() if k in ("roof_shape", "roof_pitch_deg", "eaves_mm", "outside_walls")}
+    answered = {k: v for k, v in house_answers_kept(source).items() if k in ("roof_shape", "roof_pitch_deg", "eaves_mm", "outside_walls", "plan_page") or k.startswith("mm_per_pt.")}
     key = source.cache_key("ordered-document-review" + "".join(f"-{p}:{h:g}" for p, h in [*sorted(typed.items()), *sorted(typed_openings.items())])
                            + (f"-plan:{sha256(json.dumps(put_right, sort_keys=True).encode()).hexdigest()[:16]}" if put_right else "")
                            + (f"-house:{json.dumps(answered, sort_keys=True)}" if answered else ""))
@@ -311,12 +316,15 @@ def ordered_review_report(session, source, *, launch=False, refresh=False, progr
     if not launch:
         return None
     from pb_residential_heights_ceilings import opening_heights_entered, wall_heights_entered
-    from pb_plan_questions import house_answers
+    from pb_geometry_fixed_wall_pipeline import floor_plans_named
+    from pb_plan_questions import house_answers, scales_from
+    from pb_residential_scale_unprinted import scales_given
     from pb_residential_plan_corrections import plan_corrections
     from pb_residential_complete_trades import wall_tile_height_entered
     from pb_residential_upper_slabs import THICKNESS_KEY, upper_slab_thickness_entered
     with (_ONE_AT_A_TIME, wall_heights_entered(typed), opening_heights_entered(typed_openings), plan_corrections(put_right),
-          wall_tile_height_entered(typed_openings.get("wall_tile")), upper_slab_thickness_entered(typed_openings.get(THICKNESS_KEY)), house_answers(answered)):
+          wall_tile_height_entered(typed_openings.get("wall_tile")), upper_slab_thickness_entered(typed_openings.get(THICKNESS_KEY)), house_answers(answered),
+          scales_given(scales_from(answered)), floor_plans_named([int(answered["plan_page"]) - 1] if "plan_page" in answered else ())):
         result = _validated_candidate_report(
             _with_kept_readings(run_ordered_geometry)(source.path, expected_source_sha256=source.digest, progress=progress),
             source,

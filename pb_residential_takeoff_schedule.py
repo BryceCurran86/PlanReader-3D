@@ -1098,7 +1098,7 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
             if r["quantity"] is not None and r["unit"] != "No.":
                 r["status"] = REVIEW
                 if r["kind"] == "total":
-                    r["note"] = f"No size printed on this plan confirms its scale, so check one length before use. {r['note']}".strip()
+                    r["note"] = f"No size printed on this plan confirms its scale, so give one real length, or check one, before use. {r['note']}".strip()
     if partly_read:
         for r in t.rows:
             if r["quantity"] is not None:

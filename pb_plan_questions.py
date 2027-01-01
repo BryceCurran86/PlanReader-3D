@@ -12,12 +12,16 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Iterator, Mapping, Optional, Sequence
 
+from pb_residential_scale_unprinted import MM_PER_PT_LIMITS, width_on_the_sheet_pt
+
 ENTERED = "entered_by_the_estimator"
 ROOF_SHAPES = {"gable": "Gable (two slopes)", "hip": "Hip (slopes on every side)", "skillion": "Skillion (one slope)", "flat": "Flat"}
 WALL_KINDS = {"brick_veneer": "Brick veneer", "fc_or_general_cladding": "Cladding on a timber frame", "rendered_masonry": "Block or masonry"}
 FLAT_ROOF_FALL_DEG = 2.0                     # a flat roof still falls to its gutter; the area is a part in a thousand more than flat
 # what each answer may be: lowest, highest, step and the usual figure shown beside it
 SIZES: dict[str, tuple[float, float, float, str]] = {
+    "house_width_m": (2.0, 200.0, 0.1, "Measure it on site, or use any size you know. Nothing can be measured until the scale is known"),
+    "plan_page": (1.0, 2000.0, 1.0, "Count the pages of the PDF from 1"),
     "ceiling_mm": (2000.0, 6000.0, 10.0, "Usually 2,400, 2,550 or 2,700"),
     "roof_pitch_deg": (1.0, 60.0, 0.5, "Usually 22.5 for a pitched roof, 3 to 10 for a skillion"),
     "eaves_mm": (0.0, 1500.0, 10.0, "Usually 450 or 600. Leave it on Not sure if you do not know; 0 means no eaves"),
@@ -28,6 +32,7 @@ SIZES: dict[str, tuple[float, float, float, str]] = {
 }
 CHOICES = {"roof_shape": ROOF_SHAPES, "outside_walls": WALL_KINDS}
 ASKED = {
+    "house_width_m": "How wide is the house, from outside wall to outside wall? (m)", "plan_page": "Which page is the floor plan?",
     "ceiling_mm": "What is the ceiling height? (mm)", "roof_shape": "What type of roof is it?", "roof_pitch_deg": "How steep is the roof? (degrees)",
     "eaves_mm": "How wide are the eaves? (mm)", "outside_walls": "What are the outside walls made of?", "door_mm": "How high are the doors? (mm)",
     "garage_door_mm": "How high is the garage door? (mm)", "window_mm": "How high are the windows? (mm)",
@@ -35,6 +40,7 @@ ASKED = {
 }
 _OPENING_OF = {"door_mm": "door", "garage_door_mm": "garage_door", "window_mm": "window", "open_passage_mm": "open_passage"}
 _CEILING_ON = re.compile(r"ceiling_mm\.(\d{1,4})")             # one floor's own ceiling height, by PDF page
+_BY_PAGE = re.compile(r"(ceiling_mm|house_width_m|mm_per_pt)\.(\d{1,4})")
 
 _ANSWERS: ContextVar[Mapping[str, Any]] = ContextVar("answers_about_the_house", default={})
 
@@ -47,7 +53,9 @@ def clean_answers(given: Any) -> dict[str, Any]:
             if value in CHOICES[key]:
                 out[key] = value
             continue
-        limits = SIZES.get("ceiling_mm" if _CEILING_ON.fullmatch(str(key)) else key)
+        per_page = _BY_PAGE.fullmatch(str(key))
+        name = per_page.group(1) if per_page else key
+        limits = MM_PER_PT_LIMITS if name == "mm_per_pt" else SIZES.get(name)
         if limits and isinstance(value, (int, float)) and not isinstance(value, bool) and limits[0] <= float(value) <= limits[1]:
             out[str(key)] = float(value)
     return out
@@ -78,6 +86,23 @@ def entered_outside_walls() -> Optional[str]:
 def wall_heights_from(answers: Mapping[str, Any], any_page: int) -> dict[int, float]:
     out = {any_page: answers["ceiling_mm"]} if "ceiling_mm" in answers else {}
     return {**out, **{int(m.group(1)): float(v) for k, v in answers.items() if (m := _CEILING_ON.fullmatch(k))}}
+
+
+def scales_from(answers: Mapping[str, Any]) -> dict[int, float]:
+    """Millimetres to a point on each sheet the estimator gave a house width for."""
+    return {int(m.group(2)): float(v) for k, v in answers.items() if (m := _BY_PAGE.fullmatch(k)) and m.group(1) == "mm_per_pt"}
+
+
+def _with_scales(new: dict[str, Any], before: Mapping[str, Any], report: Mapping[str, Any]) -> dict[str, Any]:
+    """Each house width turned into the scale of its sheet, from how wide the house was traced there."""
+    for page in report.get("pages") or ():
+        i = int(page["page_index"])
+        width = new.get(f"house_width_m.{i}")
+        if width is None:
+            new.pop(f"mm_per_pt.{i}", None)
+        elif width != before.get(f"house_width_m.{i}") and (across := width_on_the_sheet_pt(page)):
+            new[f"mm_per_pt.{i}"] = width * 1000.0 / across
+    return new
 
 
 def opening_heights_from(answers: Mapping[str, Any]) -> dict[str, float]:
@@ -155,14 +180,23 @@ def questions_for(report: Mapping[str, Any]) -> list[dict[str, Any]]:
     from pb_residential_heights_ceilings import opening_height_kind
 
     plans = _plans(report.get("pages") or ())
-    if not plans:
-        return []
     asked: list[dict[str, Any]] = []
 
     def ask(key: str, why: str, **more: Any) -> None:
-        base = "ceiling_mm" if key.startswith("ceiling_mm") else key
+        base = key.split(".")[0]
         asked.append({"key": key, "question": ASKED[base], "why": why, "choices": CHOICES.get(base), "limits": SIZES.get(base), **more})
 
+    sheets = report.get("page_selection") or ()
+    if len(sheets) > 1 and all(s.get("classification") != "floor_plan" or s.get("reason_code") == "floor_plan_named_by_the_estimator" for s in sheets):
+        ask("plan_page", "No sheet in this set says it is a floor plan")
+    if not plans:
+        return asked
+    for page, _review in plans:
+        if "scale_confirmed_by" in page and page["scale_confirmed_by"] in (None, ENTERED) and (across := width_on_the_sheet_pt(page)):
+            i = int(page["page_index"])
+            now = f". It is taken as {across * float(page['mm_per_pt']) / 1000.0:.1f} m for now" if page["scale_confirmed_by"] is None and page.get("mm_per_pt") else ""
+            ask(f"house_width_m.{i}", f"Nothing on PDF page {i + 1} confirms its scale{now}. Measure left to right, as the plan lies on the sheet",
+                question=ASKED["house_width_m"] + (f" PDF page {i + 1}" if len(plans) > 1 else ""))
     bare = [int(p["page_index"]) for p, review in plans if _ceiling_from(p, review) != "plan"]
     if bare:
         ask("ceiling_mm", "No ceiling height is printed" + ("" if len(bare) == len(plans) else " on PDF page " + ", ".join(str(i + 1) for i in bare)))
@@ -276,7 +310,7 @@ def render_questions(st: Any, report: Mapping[str, Any], answers: Mapping[str, A
                 value = float(typed) if isinstance(typed, (int, float)) and not isinstance(typed, bool) else None
             if value is not None:
                 new[q["key"]] = value
-        new = clean_answers(new)
+        new = clean_answers(_with_scales(new, answers, report))
         if new != dict(answers) and st.button("Use these answers", type="primary", key=f"house_use_{key}"):
             return new
     return None
@@ -295,4 +329,4 @@ def render_share(st: Any, pages: Sequence[Mapping[str, Any]]) -> None:
 
 
 __all__ = ["clean_answers", "entered_outside_walls", "entered_roof", "house_answers", "opening_heights_from", "questions_for", "render_questions", "render_share",
-           "save_house_answers", "saved_house_answers", "share_from_the_plan", "share_in_words", "wall_heights_from"]
+           "save_house_answers", "saved_house_answers", "scales_from", "share_from_the_plan", "share_in_words", "wall_heights_from"]

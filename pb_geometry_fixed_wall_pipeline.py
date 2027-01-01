@@ -1,5 +1,7 @@
 """Ordered source-native candidate geometry: no wall mutation after hash binding."""
 from collections import defaultdict
+from contextlib import contextmanager
+from contextvars import ContextVar
 from hashlib import sha256
 import json
 import re
@@ -329,7 +331,29 @@ def run_ordered_geometry(pdf_path, *, expected_source_sha256=None, progress=lamb
         return _run_registered_document(pdf_path,expected_source_sha256=expected_source_sha256,progress=progress)
 
 
+_PLANS_NAMED=ContextVar('floor_plans_named',default=frozenset())
+
+
+@contextmanager
+def floor_plans_named(page_indices):
+    """Pages the estimator says are the floor plans, used only in a set where no sheet says it is one."""
+    token=_PLANS_NAMED.set(frozenset(int(i) for i in page_indices or ()))
+    try: yield
+    finally: _PLANS_NAMED.reset(token)
+
+
 def _run_registered_document(pdf_path, *, expected_source_sha256=None, progress=lambda stage:None):
+    """A document of one sheet that names itself nothing is taken as the floor plan it was uploaded as."""
+    from pb_source_floor_plan_page_scope import FLOOR_PLAN, UNPROVEN
+    report=_run_document_as_filed(pdf_path,expected_source_sha256=expected_source_sha256,progress=progress)
+    chosen=report['page_selection']
+    if _PLANS_NAMED.get() or len(chosen)!=1 or chosen[0]['classification']!=UNPROVEN: return report
+    progress('Read the only sheet as the floor plan')
+    with floor_plans_named([0]): again=_run_document_as_filed(pdf_path,expected_source_sha256=expected_source_sha256,progress=progress)
+    return again if any(p.get('status')=='CANDIDATE' for p in again['pages']) else report
+
+
+def _run_document_as_filed(pdf_path, *, expected_source_sha256=None, progress=lambda stage:None):
     """The ordered review of one document, whichever way its sheets were filed (CL04).
 
     Sheets that read sideways, upside down or slightly tilted are traced from an upright copy made in a temporary folder. The report
@@ -469,6 +493,11 @@ def _run_upright_geometry(pdf_path, *, expected_source_sha256=None, progress=lam
     source_scope=_classify_owned_pdf_scope(payload)
     with fitz.open(stream=payload,filetype='pdf') as doc:
         decisions=tuple(source_scope.decisions)
+        named=_PLANS_NAMED.get()
+        if named and not any(d.classification==FLOOR_PLAN for d in decisions):
+            from dataclasses import replace
+            decisions=tuple(replace(d,classification=FLOOR_PLAN,reason_code='floor_plan_named_by_the_estimator') if d.page_index in named else d for d in decisions)
+            source_scope=replace(source_scope,decisions=decisions)
         if sorted(d.page_index for d in decisions) != list(range(len(doc))):
             raise ValueError('ordered_geometry_document_page_scope_invalid')
         routes={}
@@ -721,7 +750,8 @@ def _run_upright_geometry(pdf_path, *, expected_source_sha256=None, progress=lam
     out_report=dict(source_sha256=digest,pages=reports,drawing_set_registration=registration,quantity_authorized=False,commercial_publishable=False,
                     controller=CONTROLLER_VERSION,
                     page_selection=[dict(page_index=d.page_index,classification=d.classification,
-                                         selected=d.page_index in selected,source_route=routes.get(d.page_index))
+                                         selected=d.page_index in selected,source_route=routes.get(d.page_index),
+                                         **({'reason_code':d.reason_code} if d.reason_code=='floor_plan_named_by_the_estimator' else {}))
                                     for d in decisions])
     from pb_residential_storey_footprints import other_versions, sheet_title_lines, sheets_drawn_twice
     read=[r for r in reports if r.get('status')=='CANDIDATE']

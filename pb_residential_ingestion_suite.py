@@ -1458,7 +1458,16 @@ def trace_outlined_vector_floor_plan(
                 scale_ratio = 100
         printed_scale_ratio = scale_ratio
         scale_correction: Optional[dict[str, Any]] = None
-        if read_at_mm_per_pt and not by_dimensions:
+        from pb_residential_scale_unprinted import scale_from_the_doors, scale_given
+        from pb_residential_scan_redraw import read_from_a_scan
+
+        told_mm_per_pt = None if by_dimensions else scale_given(page_index)
+        from_doors: Optional[dict[str, Any]] = None
+        if told_mm_per_pt:
+            mm_per_pt = told_mm_per_pt
+            scale_ratio = int(round(mm_per_pt / (25.4 / 72.0)))
+            scale_correction = {"mm_per_pt": round(mm_per_pt, 6), "printed_scale_ratio": printed_scale_ratio, "basis": "entered_by_the_estimator"}
+        elif read_at_mm_per_pt and not by_dimensions:
             # second reading: the sizes printed on the plan did not come out at the first scale
             mm_per_pt = float(read_at_mm_per_pt)
             scale_ratio = int(round(mm_per_pt / (25.4 / 72.0)))
@@ -1474,6 +1483,10 @@ def trace_outlined_vector_floor_plan(
             if bar_cal.get("mm_per_pt"):
                 mm_per_pt = float(bar_cal["mm_per_pt"])
                 scale_ratio = int(round(mm_per_pt / (25.4 / 72.0)))
+            elif from_doors := scale_from_the_doors(sheet_drawings, true_paper=not read_from_a_scan(page_index)):
+                mm_per_pt = float(from_doors["mm_per_pt"])
+                scale_ratio = int(round(mm_per_pt / (25.4 / 72.0)))
+                scale_correction = from_doors
             else:
                 return {
                     "page_index": page_index,
@@ -2590,12 +2603,13 @@ def trace_outlined_vector_floor_plan(
         printed_scales = [(25.4 / 72.0) * n for n in printed_ratios]
         by_rooms = scale_from_room_sizes(printed_sizes, regions, printed_scales)
         scale_confirmed_by = (
-            "printed_dimensions" if by_dimensions or dimensions_confirm(
+            "entered_by_the_estimator" if told_mm_per_pt
+            else "printed_dimensions" if by_dimensions or dimensions_confirm(
                 mm_per_pt, [(str(w[4]), tuple(float(v) for v in w[:4])) for w in printed_sizes], drw)
             else "printed_room_sizes" if by_rooms and abs(by_rooms["mm_per_pt"] / mm_per_pt - 1.0) <= 0.06
             else "printed_overall_size" if scale_cross_check.get("status") in ("VERIFIED", "PARTIAL")
             else "printed_room_areas" if areas_confirm_scale(regions, printed_area_places, mm_per_pt)
-            else "ordinary_door_widths" if doors_confirm_scale(drawn_openings.get("openings") or ())
+            else "ordinary_door_widths" if not from_doors and doors_confirm_scale(drawn_openings.get("openings") or ())
             else "named_paper_size" if paper_confirms_scale(page_text(page, "text") or "", (page.rect.width, page.rect.height), mm_per_pt) else None)
         if not grey_walls and exterior_wall_envelope.get("status") != "CANDIDATE":
             # the black walls alone do not close: on an alteration plan the old house may be drawn in grey beside them
@@ -2607,7 +2621,7 @@ def trace_outlined_vector_floor_plan(
                     raise ValueError("outlined_vector_retry_source_identity_mismatch")
                 if again.get("status") == "CANDIDATE" and (again.get("exterior_wall_envelope") or {}).get("status") == "CANDIDATE":
                     return again
-        if scale_confirmed_by is None and not read_at_mm_per_pt:
+        if scale_confirmed_by is None and not read_at_mm_per_pt:             # a scale taken from the doors gives way to one printed size
             others = [by_rooms["mm_per_pt"]] if by_rooms else [v for v in printed_scales if abs(v / mm_per_pt - 1.0) > 0.01] if len(printed_scales) == 2 else []
             for other in others:
                 again = trace_outlined_vector_floor_plan(source, page_index, ocr_engine=ocr_engine, dpi_ocr=dpi_ocr, beside_other_views=beside_other_views, walls_by_their_faces=walls_by_their_faces, read_at_mm_per_pt=other)

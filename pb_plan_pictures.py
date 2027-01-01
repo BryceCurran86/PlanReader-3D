@@ -10,6 +10,7 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any, Optional
 
+LEAST_PX = 900
 PICTURE_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff", ".gif", ".heic", ".heif")
 A3_LONG_PT, ISO_RATIO = 1190.55, 2.0 ** 0.5
 ISO_LONG_PT = (841.89, 1190.55, 1683.78, 2383.94, 3370.39)      # A4 to A0
@@ -137,12 +138,14 @@ def picture_as_pdf(data: bytes) -> bytes:
     out = fitz.open()
     for frame, dpi in _frames(data):
         rgb = np.asarray(frame)
+        if max(rgb.shape[:2]) < LEAST_PX:
+            raise ValueError("This picture is too small to read a plan from. Use one at least 1,500 pixels wide.")
         corners = _paper(rgb)
         if corners is not None:
             rgb, dpi = _laid_flat(rgb, corners), None
         rgb = _evenly_lit(rgb)
         high, wide = rgb.shape[:2]
-        if max(high, wide) < 900:
+        if max(high, wide) < LEAST_PX:
             raise ValueError("This picture is too small to read a plan from. Use one at least 1,500 pixels wide.")
         packed = io.BytesIO()
         Image.fromarray(rgb).save(packed, "PNG", optimize=False)
