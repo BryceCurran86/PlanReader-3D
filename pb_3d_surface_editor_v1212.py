@@ -521,7 +521,7 @@ def apply(app: Any) -> None:
 
     base_model_page = app.model_3d_page
 
-    def _v1212_model_page(workspace, session_api_key="", ai_provider="OpenAI"):
+    def _v1212_model_page(workspace, session_api_key="", ai_provider="Google Gemini"):
         app.hero(workspace)
         app.st.markdown("### 3D Surface Editor")
         app.st.caption("Click a face of the real PlanReader model, assign its painting substrate/status and track progress. Existing Takeoff Studio and advanced 3D tools remain below unchanged.")

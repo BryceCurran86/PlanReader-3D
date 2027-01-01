@@ -16,7 +16,7 @@ def apply(app: Any) -> None:
     app._pb_scope_read_gate_v142_applied = True
     base_read = app.subscription_takeoff_page
 
-    def _read_with_scope(workspace, session_api_key="", ai_provider="OpenAI"):
+    def _read_with_scope(workspace, session_api_key="", ai_provider="Google Gemini"):
         app.project_scope_page(workspace)
         state = app.project_scope_state(int(workspace["id"])) if hasattr(app, "project_scope_state") else {"enabled": False}
         app.st.divider()

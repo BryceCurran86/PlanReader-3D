@@ -6,7 +6,7 @@ import {localOutline} from "./localOutline.ts";
 import {ceilingFeatureVertices} from "./ceilingFeatures.ts";
 type V=[number,number,number];
 export type CutMember={a:V;b:V;width:number;depth:number};
-export type CutFraming={trusses:CutMember[];battens:CutMember[];stations:number;spacingM:number};
+export type CutFraming={trusses:CutMember[];plates:CutMember[];stations:number;spacingM:number};
 type Run={lo:number;hi:number;y0:number;y1:number};
 const EPS=1e-6,ROOF_M=.06,PANEL_M=1.5,SHALLOW_M=.35;
 
@@ -49,7 +49,7 @@ function chains(runs:readonly Run[]):Run[][]{
  return out.filter(c=>c[c.length-1].hi-c[0].lo>.3);
 }
 export function cutRoofFraming(shell:DraftShell,spacingM=.9):CutFraming{
- const none:CutFraming={trusses:[],battens:[],stations:0,spacingM};
+ const none:CutFraming={trusses:[],plates:[],stations:0,spacingM};
  const groups=shell.roofUnion?.meshes.length?shell.roofUnion.meshes.map(m=>({layer:shell.roofSections?.find(s=>s.id===m.id)?.layer??0,vertices:m.vertices as V[]}))
   :[{layer:0,vertices:(shell.surfaces.find(s=>s.kind==="roof")?.vertices??[]) as V[]}];
  const split=(v:readonly V[])=>Array.from({length:Math.floor(v.length/3)},(_,i)=>v.slice(i*3,i*3+3) as V[]).filter(([a,b,c])=>Math.abs((b[0]-a[0])*(c[2]-a[2])-(b[2]-a[2])*(c[0]-a[0]))>1e-6);
@@ -64,7 +64,9 @@ export function cutRoofFraming(shell:DraftShell,spacingM=.9):CutFraming{
  const us=roof.flat().map(across),u0=Math.min(...us),u1=Math.max(...us),count=Math.max(1,Math.ceil((u1-u0)/spacingM));
  if(u1-u0>80)return none;
  const at=(t:number,u:number,y:number):V=>[t*ux-u*uz,y,t*uz+u*ux];
- const trusses:CutMember[]=[];let stations=0;
+ const trusses:CutMember[]=[],plates:CutMember[]=[];let stations=0;
+ // one box per joint, just wider than the timber, shows as a pressed plate on both faces
+ const plate2=(u:number,t:number,y:number,slope:number)=>{const k=.065/Math.hypot(1,slope);plates.push({a:at(t-k,u,y-k*slope),b:at(t+k,u,y+k*slope),width:.040,depth:.075});};
  const member=(u:number,t0:number,y0:number,t1:number,y1:number,depth=.09)=>{if(Math.hypot(t1-t0,y1-y0)>.05)trusses.push({a:at(t0,u,y0),b:at(t1,u,y1),width:.035,depth});};
  for(let i=0;i<=count;i++){
   const u=u0+Math.min(u1-u0-.03,Math.max(.03,i*(u1-u0)/count))+1e-5;
@@ -91,6 +93,8 @@ export function cutRoofFraming(shell:DraftShell,spacingM=.9):CutFraming{
      const e=1e-3,b0=under(t+e),b1=under(next-e),g0=top(t)-b0,g1=top(next)-b1;
      if(Math.max(g0,g1)<.12)return;                                                     // a raked ceiling is fixed straight to the rafters
      member(u,t,b0,next,b1);stood=true;
+     if(g0>.16){const lean=(b1-b0)/(next-t),rise=(top(next-e)-top(t+e))/(next-t-2*e);plate2(u,t+(n?0:.07),b0+(n?0:.07)*lean,lean);if(n)plate2(u,t,top(t),rise);}
+     if(n===nodes.length-2&&g1>.16)plate2(u,next-.07,b1,(b1-b0)/(next-t));
      if(n&&top(t)-b0>.1)member(u,t,Math.min(b0,under(t-e)),t,top(t),.07);
      if(Math.max(g0,g1)>SHALLOW_M){if(n%2?g0>g1*.4:g1<g0*.4)member(u,t,top(t),next,b1,.07);else member(u,t,b0,next,top(next),.07);}
     });
@@ -98,6 +102,5 @@ export function cutRoofFraming(shell:DraftShell,spacingM=.9):CutFraming{
   }));
   if(stood)stations++;
  }
- const battens:CutMember[]=[];
- return {trusses,battens,stations,spacingM};
+ return {trusses,plates,stations,spacingM};
 }

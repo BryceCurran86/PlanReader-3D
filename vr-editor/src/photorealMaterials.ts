@@ -440,7 +440,7 @@ export function structuralTimberMaterial(role: string, isSteel = false): THREE.M
       nogging: 0xcfa46c,
       "end-backing": 0xd6aa70,
       "ceiling-frame": 0xcfa268,
-      "roof-frame": 0xd2a367,
+      "roof-frame": 0xf0d3a2, // Dry pine, lit a little so it reads inside a closed roof
     };
     const m = new THREE.MeshStandardMaterial({
       color: timberColors[role] ?? 0xcfa268,
@@ -452,6 +452,10 @@ export function structuralTimberMaterial(role: string, isSteel = false): THREE.M
       metalness: 0,
       envMapIntensity: 0.9,
     });
+    if (role === "roof-frame") {
+      m.normalScale.setScalar(0.28);
+      m.emissive.setHex(0xb08a58); m.emissiveMap = maps.map; m.emissiveIntensity = 0.3;
+    }
     m.userData.photorealUpgrade = "G07";
     return m;
   });
@@ -496,6 +500,11 @@ export function galvanizedHardwareMaterial(kind: "rod" | "washer" | "strap" | "n
       normalScale: new THREE.Vector2(0.45, 0.45),
       envMapIntensity: 1.35,
     });
+    if (kind === "nail-plate") {
+      // Plates sit inside a closed roof: dull zinc, or they mirror the sky outside.
+      m.metalness = 0.3; m.roughness = 0.62; m.clearcoat = 0; m.envMapIntensity = 0.55;
+      m.emissive.setHex(0x6d7478); m.emissiveIntensity = 0.3;
+    }
     m.userData.photorealUpgrade = "G08";
     return m;
   });
