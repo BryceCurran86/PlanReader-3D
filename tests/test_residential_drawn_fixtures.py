@@ -215,3 +215,49 @@ def test_one_square_in_a_box_is_no_sink_without_grooves_and_four_rings_are_a_coo
     assert not _sinks([*peninsula, *SHEET, *GROOVES], "BED 1")[0]
     two = [rect(2000, 2060, 2900, 2540), rect(2060, 2110, 2420, 2490), rect(2480, 2110, 2840, 2490)]
     assert len(_sinks([*peninsula, *two])[0]) == 1
+
+
+def _hob(*marks, top=(1000, 60, 1600, 540)):
+    got = read([*CHAIRS, rect(400, 0, 4000, 600), rect(*top), *marks], [room("KITCHEN", 0, 0, 5000, 5000)], (5000, 5000))
+    return [f for f in got if f["kind"] == "cooktop"]
+
+
+def _cross(x, y, arm=75):
+    return [line((x, y), (x + dx, y + dy)) for dx, dy in ((arm, 0), (-arm, 0), (0, arm), (0, -arm))]
+
+
+def test_a_hob_whose_burners_are_only_crosses_or_two_rings():
+    four = [s for x in (1150, 1450) for y in (180, 420) for s in _cross(x, y)]
+    assert len(_hob(*four)) == 1
+    assert not _hob(*four[:8]), "two crosses are a pair of taps"
+    assert len(_hob(ring(1150, 170, 72), ring(1150, 380, 100), top=(1000, 50, 1300, 540))) == 1
+    assert not _hob(ring(1150, 300, 100), top=(1000, 50, 1300, 540))
+
+
+def _shower(*drawn, rooms=None):
+    tiles = [rect(x, 2700, x + 60, 2760) for x in range(300, 2700, 200)]
+    return [f for f in read([*tiles, *drawn], rooms or [room("BATH", 0, 0, 3000, 3000)], (3000, 3000)) if f["kind"] == "shower"]
+
+
+def test_a_shower_known_by_the_grate_along_its_wall():
+    ticks = lambda x0, x1, step: [line((x, 60), (x, 140)) for x in range(x0, x1, step)]
+    got = _shower(*ticks(1900, 2800, 22))
+    assert len(got) == 1 and all(abs(v * MM - w) <= 80 for v, w in zip(got[0]["bounds_pt"], (1900, 0, 3000, 900)))
+    assert not _shower(*ticks(1900, 2800, 100)), "a few marks along a wall are no grate"
+    assert not _shower(*ticks(1900, 2800, 22), rooms=[room("BED 1", 0, 0, 3000, 3000)])
+
+
+def test_falls_in_many_short_dashes_mark_a_tray():
+    def dashes(a, b, n=12):
+        at = lambda t: (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)
+        return [line(at((k + 0.15) / n), at((k + 0.8) / n)) for k in range(n)]
+    got = _shower(rect(0, 0, 1500, 1000), *dashes((0, 0), (1500, 1000)), *dashes((0, 1000), (1500, 0)))
+    assert len(got) == 1 and [round(v * MM, -2) for v in got[0]["bounds_pt"]] == [0, 0, 1500, 1000]
+
+
+def test_a_marked_tray_in_an_alcove_read_with_the_room_behind_it_is_the_bathrooms():
+    tray = [rect(0, 0, 900, 900), line((0, 0), (900, 900)), line((0, 900), (900, 0))]
+    rooms = [room("LIVING", 0, 0, 3000, 950), room("ENSUITE", 0, 1000, 3000, 3000)]
+    got = _shower(*tray, ring(450, 450, 40), rooms=rooms)
+    assert [f["room_name"] for f in got] == ["ENSUITE"]
+    assert not _shower(*tray, rooms=rooms), "a cross in a box alone may be a void or a skylight"
