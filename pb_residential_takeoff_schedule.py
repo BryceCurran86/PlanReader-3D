@@ -986,6 +986,7 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
     gaps = [g for g in gaps if not g.get("no_floor")]
     add("stair_space", "Floors", "Stair", sum(_num(s.get("area_m2")) or 0.0 for s in stairs or ()), "m²", (),
         note="Left out of the floor total" if all(s.get("floor_is_open") or not s.get("directions") for s in stairs or ()) else "The floor under a stair going up is counted with its room")
+    add("pool_space", "Floors", "Indoor pool, water area", sum(_num(r.get("pool_m2")) or 0.0 for r in regions or ()), "m²", (), note="Left out of the floor total")
     if (outer_wall or {}).get("status") == "CANDIDATE" and regions:
         missing = round(sum(g["area_m2"] for g in gaps), 2)
         checks.append({"check": "Rooms fill the space inside the outer wall", "total": 0, "sum_of_parts": missing, "difference": missing, "unit": "m²",

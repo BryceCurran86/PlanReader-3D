@@ -999,7 +999,8 @@ def aggregate_multistorey_building_takeoff(report: Mapping[str, Any]) -> dict[st
             lvl_name = f"Levels {', '.join(map(str, drawn_for))} (PDF page {int(page.get('page_index', idx)) + 1})"
         floor = next((r.get("primary_quantity") for r in (nt.get("trade_ledger") or ()) if r.get("trade") == "5_floors"), None)
         levels.append({
-            "level_name": lvl_name,
+            **({"separate_building": page["separate_building"]} if page.get("separate_building") else {}),
+            "level_name": page.get("separate_building") or lvl_name,
             "page_index": page.get("page_index"),
             "room_count": len((nt.get("measurements") or {}).get("floor_measurements") or ()),
             "levels_drawn": times,
@@ -1020,8 +1021,8 @@ def aggregate_multistorey_building_takeoff(report: Mapping[str, Any]) -> dict[st
 
     return {
         "schema_version": COMPLETE_TRADES_SCHEMA_VERSION,
-        "storey_count": sum(l["levels_drawn"] for l in levels),
-        "is_multistorey": sum(l["levels_drawn"] for l in levels) > 1,
+        "storey_count": sum(l["levels_drawn"] for l in levels if not l.get("separate_building")),
+        "is_multistorey": sum(l["levels_drawn"] for l in levels if not l.get("separate_building")) > 1,
         "stairs_detected": stairs_detected,
         "balconies_detected": balconies_detected,
         "levels": levels,

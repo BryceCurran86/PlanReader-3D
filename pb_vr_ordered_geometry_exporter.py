@@ -3181,6 +3181,7 @@ def build_multistorey_vr_design_from_ordered_geometry(
     import hashlib as _hl
 
     candidates = [p for p in (report.get("pages") or ()) if p.get("status") == "CANDIDATE" and not p.get("already_drawn_on")]
+    candidates = [p for p in candidates if not p.get("separate_building")] or candidates       # a shed is not a storey of the house
     if not candidates:
         raise ValueError("no_candidate_pages_for_multistorey_vr")
     if all(p.get("storey_standing") for p in candidates):

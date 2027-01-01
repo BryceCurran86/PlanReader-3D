@@ -99,6 +99,22 @@ def other_versions(lines: Mapping[int, Sequence[tuple[float, str]]]) -> dict[int
     return {i: {"page_index": main[0], "reason": "another_version"} for i in alt} if main else {}
 
 
+# a building by its own name that stands in the yard. A garage or a studio may be a storey of the house, so neither is here
+_OUTBUILDING_RE = re.compile(r"\s*(?:(?:PROPOSED|NEW|EXISTING)\s+)?(?:SHED|POOL\s?HOUSE|CABANA|WORKSHOP|GRANNY\s+FLAT|OUTBUILDING|STABLES?)\b(?=.*\bPLANS?\b)", re.IGNORECASE)
+
+
+def outbuildings(titles: Mapping[int, Optional[str]]) -> set[int]:
+    """The plans of a shed or pool house, which is no storey of the house, where the set draws the house as well."""
+    found = {i for i, t in titles.items() if _OUTBUILDING_RE.match(str(t or ""))}
+    return found if len(found) < len(titles) else set()
+
+
+def outbuilding_name(title: str) -> str:
+    """ "Pool House" from "Proposed Pool House Floor Plan & Elevations"."""
+    words = re.split(r"\b(?:FLOOR\s+)?PLANS?\b", " ".join(str(title).split()), flags=re.IGNORECASE)[0]
+    return re.sub(r"^(?:PROPOSED|NEW|EXISTING)\s+", "", words, flags=re.IGNORECASE).strip().title()
+
+
 def may_be_storeys_of_one_building(titles: Sequence[Optional[str]]) -> bool:
     """False only when the plan titles show no plan stands on another: every one names the same storey, or each names its own home."""
     if len(titles) < 2:
