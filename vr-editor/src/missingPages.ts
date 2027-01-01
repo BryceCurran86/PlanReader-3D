@@ -97,7 +97,7 @@ export function accountsFor(kind:PageKind,input:MissingPagesInput):Accounts{
   if(!hasRoof(house))stop.push("The house has no roof yet. Add one in the editor first.");
   const gaps=roofGaps(house);
   if(gaps.wallM>0&&gaps.openM/gaps.wallM>.1)stop.push(`The roof doesn't sit on the walls: about ${Math.round(gaps.openM)} m of the ${Math.round(gaps.wallM)} m of outside wall has a gap under it or no roof over it. Fix the roof, or close its gable ends, in the editor first.`);
-  else if(hasRoof(house)&&note&&!note.roofRead)ask("roof:"+input.shell.roof+Math.round(input.shell.pitchDeg*10),"The roof's shape and slope were not read from the plans.");
+  else if(hasRoof(house)&&(note?!note.roofRead:!input.shell.roofOptions?.sections?.length))ask("roof:"+input.shell.roof+Math.round(input.shell.pitchDeg*10),"The roof's shape and slope were not read from the plans.");
  }
  if((kind==="slab"||kind==="section")&&note&&!note.slabThicknessRead&&input.shell.slabEnabled!==false)ask("slab:"+input.shell.slabMm,`The slab thickness was not read from the plans. It will be drawn ${input.shell.slabMm} mm thick.`);
  if(kind==="slab"&&input.shell.slabEnabled===false&&!input.slabs.length)stop.push("The house has no slab.");

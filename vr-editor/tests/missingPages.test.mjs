@@ -75,6 +75,12 @@ test("a gable end left open in the 3D house is not drawn as if it were closed",(
  assert.match(accountsFor("elevation",h).stop[0],/close its gable ends/);
 });
 
+test("the plain roof the app puts on by itself is always asked about",()=>{
+ const h=house({note:null,reference:null});h.shell={...h.shell,roof:"gable",roofOptions:undefined};
+ assert.ok(accountsFor("roof",h).confirm.some(c=>c.id.startsWith("roof:")));
+ assert.ok(!accountsFor("roof",house({note:null})).confirm.some(c=>c.id.startsWith("roof:")));
+});
+
 test("the electrical page counts what stands in the house against the take-off",()=>{
  const light=id=>({id,itemId:"lights-recessed-downlight-90-mm-white",hostId:"draft-ceiling:design-ceiling-001",target:"ceiling",point:[2,2.4,2],normal:[0,-1,0],side:1,turn:0});
  const h=house({items:[light("a"),light("b")]});h.reference.storeys[0].lines={"electrical.downlight_led":["Downlight",3,"No.","Measured"],"electrical.gpo_power_point":["Power point",null,"No.","Needs review"]};
