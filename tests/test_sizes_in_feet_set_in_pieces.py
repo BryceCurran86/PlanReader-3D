@@ -29,8 +29,12 @@ def test_the_inches_and_the_top_of_the_fraction_are_told_apart(digits, raised, b
 
 
 def test_a_fraction_kept_in_three_pieces_is_one_size():
-    page = _page((200, 200, "9'-11", 12), (229, 196, "1", 6), (229, 203, '2"', 12))
-    assert '9\'-11 1/2"' in _texts(page)
+    def piece(text, x0, x1, size):
+        return {"text": text, "bbox": (x0, 343.6, x1, 350.8), "dir": (1.0, 0.0), "size": size, "raised": 0}
+
+    pieces = [piece("9'-11", 215.5, 226.8, 6.3), piece("1", 226.9, 228.3, 3.1), piece('2"', 226.7, 230.0, 6.3)]
+    (size,) = sheets._with_stacked_fractions(pieces)
+    assert size["text"] == '9\'-11 1/2"' and size["bbox"][2] == 230.0
 
 
 def test_a_loose_inch_size_elsewhere_is_not_taken_for_a_fraction():

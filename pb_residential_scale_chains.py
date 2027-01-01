@@ -93,6 +93,25 @@ def with_spaced_thousands(tokens: Iterable[tuple[str, tuple[float, float, float,
     return [pairs[i][1] if i in pairs else token for i, token in enumerate(tokens) if i not in gone]
 
 
+WIDEST_BREAK = 8.0                     # times the height of the number, which may have a second size under it
+
+
+def _broken_for_its_number(lines: Sequence[tuple[float, float, float]], along: tuple[float, float], across: tuple[float, float],
+                           height: float) -> list[tuple[float, tuple[float, float, float], float]]:
+    """Dimension lines that stop either side of their number, as they are drawn in North America: both halves as the one line they are,
+    and the middle of the break. The number reads along the line, or across it."""
+    level, out = (across[0] + across[1]) / 2, []
+    reads_along = along[1] - along[0] > across[1] - across[0]
+    beside = [line for line in lines if (abs(line[0] - level) <= 1.6 * height if reads_along else across[0] <= line[0] <= across[1])]
+    for before in beside:
+        for after in beside:
+            gap = after[1] - before[2]
+            if (abs(before[0] - after[0]) <= 0.1 and before[2] <= along[0] + 1.0 and after[1] >= along[1] - 1.0 and 0.0 < gap <= WIDEST_BREAK * height
+                    and after[2] - before[1] - gap >= MIN_LINE_PT / 2):
+                out.append((abs(before[0] - level), (before[0], before[1], after[2]), (before[2] + after[1]) / 2))
+    return sorted(out)
+
+
 def dimension_intervals(tokens: Iterable[tuple[str, tuple[float, float, float, float]]],
                         drawings: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """Each printed number with the one drawn interval it is centred on."""
@@ -110,7 +129,12 @@ def dimension_intervals(tokens: Iterable[tuple[str, tuple[float, float, float, f
         height = min(x1 - x0, y1 - y0)
         near = sorted((abs(line[0] - level), line) for line in lines[axis]
                       if abs(line[0] - level) <= 1.6 * height and line[1] < centre < line[2] and line[2] - line[1] >= MIN_LINE_PT)
-        for _gap, (at, lo, hi) in near[:3]:
+        rows = [(line, axis, centre) for _gap, line in near[:3]]
+        if not rows:
+            boxes = {"h": ((x0, x1), (y0, y1)), "v": ((y0, y1), (x0, x1))}
+            rows = [(line, way, middle) for way in (axis, "v" if axis == "h" else "h")
+                    for _gap, line, middle in _broken_for_its_number(lines[way], *boxes[way], height)[:3]]
+        for (at, lo, hi), axis, centre in rows:
             across = lines["v" if axis == "h" else "h"]
             frame = _own_frame(across, lines[axis], (x0, x1) if axis == "h" else (y0, y1), level, height)
             if frame and at in (frame[2], frame[3]):
@@ -244,6 +268,9 @@ def check_scale_against_chains(tokens: Iterable[tuple[str, tuple[float, float, f
 
 
 MIN_INTERVALS_TO_SET_SCALE = 10
+MIN_INTERVALS_AT_A_FEET_SCALE = 5
+FEET_SCALES = (24, 32, 48, 64, 96, 128, 192)       # 1/2", 3/8", 1/4", 3/16", 1/8", 3/32" and 1/16" to the foot
+FEET_SCALE_TOLERANCE = 0.002
 
 
 def scale_from_chains(tokens: Iterable[tuple[str, tuple[float, float, float, float]]],
@@ -251,10 +278,11 @@ def scale_from_chains(tokens: Iterable[tuple[str, tuple[float, float, float, flo
     """The scale the plan's own printed sizes agree on, or None.
 
     An A2 sheet saved at A3 still prints "1:75". Written dimensions govern, so ten or more of them, in both directions,
-    on three or more chains and making up more than half of all those measured, can suggest a review scale.
+    on three or more chains and making up more than half of all those measured, can suggest a review scale. Five are enough
+    when they come out at one of the scales drawn in feet (1/4" to the foot is 1:48): a small house has no more.
     """
     intervals = _distinct(dimension_intervals(tokens, drawings))
-    if len(intervals) < MIN_INTERVALS_TO_SET_SCALE:
+    if len(intervals) < MIN_INTERVALS_AT_A_FEET_SCALE:
         return None
 
     groups = _largest_agreement_groups(intervals, minimum_sample_mm=1500.0)
@@ -262,10 +290,12 @@ def scale_from_chains(tokens: Iterable[tuple[str, tuple[float, float, float, flo
         return None
     best = groups[0]
     levels = {axis: {round(i["level_pt"]) for i in best if i["axis"] == axis} for axis in ("h", "v")}
-    if (len(best) < MIN_INTERVALS_TO_SET_SCALE or 2 * len(best) <= len(intervals) or not all(levels.values())
+    mm_per_pt = math.fsum(i["value_mm"] for i in best) / math.fsum(i["drawn_pt"] for i in best)
+    in_feet = any(abs(mm_per_pt / (25.4 / 72.0 * ratio) - 1.0) <= FEET_SCALE_TOLERANCE for ratio in FEET_SCALES)
+    if (len(best) < (MIN_INTERVALS_AT_A_FEET_SCALE if in_feet else MIN_INTERVALS_TO_SET_SCALE) or 2 * len(best) <= len(intervals) or not all(levels.values())
             or sum(map(len, levels.values())) < MIN_CHAINS):
         return None
-    return {"mm_per_pt": math.fsum(i["value_mm"] for i in best) / math.fsum(i["drawn_pt"] for i in best),
+    return {"mm_per_pt": mm_per_pt,
             "agreeing_intervals": len(best), "intervals_measured": len(intervals),
             "basis": "printed_sizes_over_drawn_intervals"}
 
