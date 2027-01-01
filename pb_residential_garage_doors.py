@@ -5,6 +5,7 @@ import re
 from typing import Any, Sequence
 
 MIN_WIDE_MM, MAX_WIDE_MM = 1900.0, 6500.0
+MOST_GARAGE_TAGS = 4
 WALL_MM = (70.0, 400.0)
 NAME_REACH_MM = 1800.0               # the note is usually printed inside the garage, over the open door
 NOTE_REACH_MM = 2700.0               # and a note, not a tag, may stand as far in as the raised door comes
@@ -40,7 +41,36 @@ def garage_door_names(words: Sequence[Sequence[Any]]) -> list[tuple[str, float, 
                      for t, a0, b0, a1, b1 in rows)
         if ok:
             out.append((text, (x0 + x1) / 2, (y0 + y1) / 2))
+    # a round tag prints GD over 01; where the windows are GW the G is the ground floor, and GD any door
+    if not any(re.match(r"GW\b|GW\s*-?\s*\d", t) for t, *_ in rows):
+        for text, x0, y0, x1, y1 in rows:
+            if text == "GD":
+                high = y1 - y0
+                under = [(t, b1) for t, a0, b0, a1, b1 in rows if re.fullmatch(r"\d{1,2}", t) and abs((a0 + a1) - (x0 + x1)) <= high and -0.6 * high <= b0 - y1 <= 1.2 * high]
+                if len(under) == 1:
+                    out.append((f"GD{under[0][0]}", (x0 + x1) / 2, (y0 + under[0][1]) / 2))
+    # a house has a garage door or two; GD01 to GD18 are its glass doors
+    if len({int(n) for t, *_ in out if (n := re.sub(r"\D", "", t)) and t.startswith("GD")}) > MOST_GARAGE_TAGS:
+        out = [n for n in out if not re.match(r"GD\s*-?\s*\d", n[0])]
     return out
+
+
+def _named_on_its_own_line(g, at: tuple[float, float]) -> bool:
+    off = 1 if g["axis"] == "horizontal" else 0
+    return g["bounds_pdf_pts"][off] - 0.5 <= at[off] <= g["bounds_pdf_pts"][off + 2] + 0.5
+
+
+def _already_read(box, axis: int, others, *, name_at: tuple[float, float], mm_per_pt: float) -> bool:
+    """Whether this is an opening already read, found again in another of its lines or in the dimension line that gives its size."""
+    for o in others:
+        if abs(o[axis] - box[axis]) * mm_per_pt > 150.0 or abs(o[axis + 2] - box[axis + 2]) * mm_per_pt > 150.0:
+            continue
+        apart = max(o[1 - axis] - box[3 - axis], box[1 - axis] - o[3 - axis], 0.0) * mm_per_pt
+        # "5,060 GARAGE DOOR" stands on its own dimension line, straight out from the door
+        beside = 300.0 / mm_per_pt
+        if apart <= 100.0 or box[1 - axis] - beside <= name_at[1 - axis] <= box[3 - axis] + beside:
+            return True
+    return False
 
 
 def _least_width(name: str) -> float:
@@ -63,9 +93,18 @@ def _distance(box, x: float, y: float, axis: int) -> float | None:
 def name_garage_doors(openings, names, *, mm_per_pt: float) -> list[tuple[str, float, float]]:
     """Call a wide opening already read a garage door where the plan does. Returns the names left over."""
     left = []
+    tagged_windows = [o for o in openings if str(o.get("label") or "").upper().startswith("W")]
+
+    def part_of_a_window(o) -> bool:
+        k = 0 if o.get("axis") == "horizontal" else 1
+        return any(w is not o and w.get("axis") == o.get("axis") and _already_read(o["bounds_pdf_pts"], k, [w["bounds_pdf_pts"]], name_at=(-1e9, -1e9), mm_per_pt=mm_per_pt)
+                   for w in tagged_windows)
+
     for name in names:
         best = None
         for o in openings:
+            if part_of_a_window(o):
+                continue
             wide = o.get("gap_width_mm") or 0.0
             if not _least_width(name[0]) <= wide <= MAX_WIDE_MM or str(o.get("label") or "").upper().startswith("W"):
                 continue
@@ -85,6 +124,7 @@ def garage_doors_between_jambs(segs, names, *, mm_per_pt: float, taken=(), print
     ``printed_mm`` gives the width printed with a name: the wall ends must then stand that far apart, and the door may sit in a frame."""
     pt = 1.0 / mm_per_pt
     out: list[dict[str, Any]] = []
+    places: list[tuple[float, float]] = []
     for name, x, y in names:
         fits = []
         exact = (printed_mm or {}).get(name)
@@ -122,6 +162,9 @@ def garage_doors_between_jambs(segs, names, *, mm_per_pt: float, taken=(), print
         if any(min(box[2], o[2]) - max(box[0], o[0]) > 0.1 and min(box[3], o[3]) - max(box[1], o[1]) > 0.1
                for o in [*taken, *(r["bounds_pdf_pts"] for r in out)]):
             continue
+        if _already_read(box, axis, taken, name_at=(x, y), mm_per_pt=mm_per_pt):
+            continue
+        places.append((x, y))
         out.append({
             "axis": "horizontal" if axis == 0 else "vertical", "bounds_pdf_pts": [round(v, 3) for v in box],
             "gap_width_mm": round((q - p) * mm_per_pt, 1), "wall_thickness_mm": round((b1 - b0) * mm_per_pt, 1),
@@ -129,4 +172,8 @@ def garage_doors_between_jambs(segs, names, *, mm_per_pt: float, taken=(), print
             "label": name if re.search(r"\d", name) else None, "tag_bound": bool(re.search(r"\d", name)),
             "opening_category": "garage_door", "named_by": name, "evidence_basis": "printed_garage_door_beside_facing_wall_ends",
         })
-    return out
+    kept: list[dict[str, Any]] = []
+    for g, at in sorted(zip(out, places), key=lambda q: _named_on_its_own_line(*q)):      # the door itself goes before its dimension line
+        if not _already_read(g["bounds_pdf_pts"], 0 if g["axis"] == "horizontal" else 1, [o["bounds_pdf_pts"] for o in kept], name_at=at, mm_per_pt=mm_per_pt):
+            kept.append(g)
+    return [g for g in out if any(g is k for k in kept)]
