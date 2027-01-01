@@ -194,7 +194,7 @@ def test_a_shower_whose_falls_are_a_tick_at_each_corner_and_a_cross_at_the_waste
 
 CHAIRS = [rect(x, 4300, x + 300, 4600) for x in range(500, 4500, 400)]
 SHEET = [rect(2000, 2060, 3100, 2540), rect(2650, 2110, 3030, 2490)]                       # a sheet with one bowl
-GROOVES = [line((2080, y), (2500, y)) for y in range(2120, 2500, 60)]
+GROOVES = [line((2080, y), (2500, y)) for y in range(2150, 2480, 50)]
 
 
 def _sinks(drawn, name="KITCHEN"):
