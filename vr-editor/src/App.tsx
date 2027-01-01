@@ -85,6 +85,8 @@ import {CeilingPolygonPanel} from "./CeilingPolygonPanel";
 import { LocalOutlinePanel } from "./LocalOutlinePanel";
 import {PreciseCommandPanel} from "./PreciseCommandPanel";
 import {localBuildingShell,DEFAULT_SHELL,skylightLayoutFits} from "./connectedDraftShell";
+import { HouseList } from "./HouseList";
+import { askedHouse, chooseHouse } from "./houseChooser";
 import {starterManifest,starterBuild,starterBounds,STARTER_SHELL} from "./starterHouse";
 import {starterFurnishings} from "./starterFurnishings";
 import {
@@ -306,6 +308,7 @@ export function App() {
   const [teleportMessage,setTeleportMessage] = useState<string|null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [houseList, setHouseList] = useState<{ houses: string[]; asked: string | null } | null>(null);
   const [authenticatedSource, setAuthenticatedSource] = useState(false);
   const pendingLoad = useRef<AbortController | null>(null);
   const latestManifest = useRef(manifest);
@@ -430,18 +433,37 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    const workspace = new URLSearchParams(window.location.search).get("workspace");
-    if (!workspace) {
-      const request=startLoad();finishLoad(request,starterManifest(),"starter");
-      return () => pendingLoad.current?.abort();
-    }
     const request = startLoad();
+    const readHouses = async (): Promise<string[] | null> => {
+      try {
+        const response = await fetch("/api/workspaces", {
+          credentials: "include", headers: { Accept: "application/json" },
+          signal: AbortSignal.any([request.signal, AbortSignal.timeout(8000)]),
+        });
+        const data = response.ok ? await response.json() as { workspaces?: unknown } : null;
+        return Array.isArray(data?.workspaces) ? data.workspaces.filter((h): h is string => typeof h === "string") : null;
+      } catch { return null; }
+    };
+    const showHouses = (houses: string[] | null, asked: string | null) => {
+      if (pendingLoad.current !== request || request.signal.aborted) return;
+      pendingLoad.current = null;
+      setBusy(false);
+      setHouseList({ houses: houses ?? [], asked });
+    };
     void (async () => {
+      const search = window.location.search;
+      const choice = chooseHouse(search, askedHouse(search).full ? null : await readHouses());
+      if (request.signal.aborted) return;
+      if (choice.kind === "starter") { finishLoad(request, starterManifest(), "starter"); return; }
+      if (choice.kind === "redirect") { window.location.replace(window.location.pathname + choice.search); return; }
+      if (choice.kind === "list") { showHouses(await readHouses(), choice.asked); return; }
+      const { workspace } = choice;
       try {
         const response = await fetch(`/api/editor/workspaces/${encodeURIComponent(workspace)}/manifest`, {
           credentials: "include", headers: { Accept: "application/json" },
           cache: "no-store", signal: request.signal,
         });
+        if (response.status === 404) { showHouses(await readHouses(), workspace); return; }
         if (!response.ok) {
           throw new Error(response.status === 401 || response.status === 403
             ? "Sign in to PlanReader to open this workspace, or open a local scene."
@@ -2660,7 +2682,7 @@ export function App() {
             <span>{desktopNavMode === "navigate" ? "Drag to look around · click to pick · Shift and drag moves a wall" : "Drag moves walls and objects · click empty ground to look around"} · arrows turn · W A S D walk · Ctrl and arrows nudge · ? shows every key</span>
             <span>VR · trigger select/place · Multi-VR links Builder &amp; Clients</span>
           </div>
-        </> : <div className="viewer-empty">
+        </> : houseList ? <HouseList {...houseList} /> : <div className="viewer-empty">
           <h2>Open a scene to start</h2>
           <p>Choose a PlanReader scene JSON file or try the example plan.</p>
           <div className="empty-actions">
