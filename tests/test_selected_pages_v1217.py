@@ -125,7 +125,7 @@ class SelectedPagesV1217Tests(unittest.TestCase):
     def test_cloned_core_page_filters_direct_page_queries_without_global_monkeypatch(self):
         app = _CaptureApp()
 
-        def core_page(_workspace, _session_api_key="", _ai_provider="OpenAI"):
+        def core_page(_workspace, _session_api_key="", _ai_provider="Google Gemini"):
             return ldf(  # noqa: F821 - intentionally resolved from cloned globals
                 "SELECT id,page_label,selected FROM pages WHERE workspace_id=? ORDER BY id",
                 (4,),

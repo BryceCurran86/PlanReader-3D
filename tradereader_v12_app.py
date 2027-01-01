@@ -102,7 +102,7 @@ def run_all_trade_ai_plan_read(
     trades: Sequence[str],
     api_key: str,
     model: str,
-    provider: str = "OpenAI",
+    provider: str = "Google Gemini",
 ) -> tuple[Dict[str, Any], List[Dict[str, Any]]]:
     selected = [str(t) for t in trades if str(t) in TRADE_OPTIONS and str(t) != "Custom trade"]
     if not selected:
@@ -237,7 +237,7 @@ def _render_all_trade_scan(workspace: Dict[str, Any], session_api_key: str, ai_p
         app.st.warning("Configure an AI key to enable the all-trade read.")
 
 
-def _v12_trade_takeoff_page(workspace, session_api_key, ai_provider="OpenAI"):
+def _v12_trade_takeoff_page(workspace, session_api_key, ai_provider="Google Gemini"):
     all_tab, single_tab = base.app.st.tabs(["All-trade project scan", "Single-trade take-off & specialist tools"])
     with all_tab:
         _render_all_trade_scan(workspace, session_api_key, ai_provider)

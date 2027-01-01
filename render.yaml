@@ -1,7 +1,11 @@
+# One service: PlanReader, with the 3D editor at /studio. The editor reads the houses PlanReader publishes, and a Render disk belongs to one service only.
 services:
   - type: web
     name: planreader-3d
     runtime: docker
+    region: singapore      # the nearest to Australia, and where JobHub is
+    plan: standard      # 2 GB: reading one house takes about 1.3 GB
+    autoDeployTrigger: "off"      # a new version goes online when somebody chooses, not with every change
     dockerfilePath: ./Dockerfile
     dockerContext: .
     healthCheckPath: /_stcore/health
@@ -14,40 +18,16 @@ services:
         generateValue: true
       - key: PGCONNECT_TIMEOUT
         value: "5"
+      # The same database JobHub uses, so people sign in here with their JobHub login.
       - key: JOBHUB_DATABASE_URL
         sync: false
-      - key: STRIPE_SECRET_KEY
-        sync: false
-      - key: STRIPE_WEBHOOK_SECRET
-        sync: false
-      - key: OPENAI_API_KEY
-        sync: false
-      - key: OPENAI_MODEL
-        value: gpt-5.6
       - key: GEMINI_API_KEY
         sync: false
       - key: GEMINI_MODEL
         value: gemini-3.5-flash
       - key: GEMINI_FALLBACK_MODEL
         value: gemini-3.5-flash-lite
-      - key: AI_PROVIDER
-        value: OpenAI
     disk:
       name: planreader-data
       mountPath: /var/data
-      sizeGB: 20
-
-  - type: web
-    name: planreader-vr-studio
-    runtime: docker
-    dockerfilePath: ./Dockerfile
-    dockerContext: .
-    dockerCommand: python pb_vr_local_suite_server.py --host 0.0.0.0 --port ${PORT:-8765} --no-https
-    healthCheckPath: /api/health
-    envVars:
-      - key: PLANREADER_DATA_DIR
-        value: /var/data/planreader
-      - key: PLANREADER_ENV
-        value: production
-      - key: PLANREADER_VR_CORS_ORIGINS
-        value: "https://planreader-3d.onrender.com,https://planreader-vr-studio.onrender.com"
+      sizeGB: 10      # can be made bigger later, never smaller

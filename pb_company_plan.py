@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from pb_data_dir import planreader_data_dir
 from planreader_commercial.billing import PLAN_TIERS, TRIAL_PLANS_PER_MONTH, next_plan
 
 _PLAN_FILES = (".pdf", ".png", ".jpg", ".jpeg", ".webp")
@@ -30,10 +31,11 @@ def _now() -> datetime:
 
 
 def company_of(bridge: Any, user: dict[str, Any] | None) -> int | None:
-    """The JobHub company this person signs in to, or None for a local sign-in or a JobHub from before companies."""
-    if not bridge or not (user or {}).get("id") or "organization_id" not in bridge.columns("app_users"):
+    """The JobHub company this person signs in to, or None for a local sign-in, a JobHub from before companies, or a login since switched off."""
+    columns = bridge.columns("app_users") if bridge and (user or {}).get("id") else []
+    if "organization_id" not in columns:
         return None
-    rows = bridge.query("SELECT organization_id FROM app_users WHERE id=? AND lower(username)=lower(?)", (int(user["id"]), str(user.get("username") or "")))
+    rows = bridge.query("SELECT organization_id FROM app_users WHERE id=? AND lower(username)=lower(?)" + (" AND COALESCE(active,1)=1" if "active" in columns else ""), (int(user["id"]), str(user.get("username") or "")))
     return int(rows[0]["organization_id"]) if rows and rows[0]["organization_id"] is not None else None
 
 
@@ -114,7 +116,7 @@ def signed_in_plan(st: Any, bridge: Any, user: dict[str, Any] | None) -> dict[st
         company = company_of(bridge, user)
         plan = company_plan(bridge, company)
         if company is None and (user or {}).get("id") and bridge and "organization_id" in bridge.columns("app_users"):
-            plan = _no_company("Your JobHub sign-in is not linked to a company. Ask your JobHub admin to fix it.")
+            plan = _no_company("Your JobHub sign-in is switched off or not linked to a company. Ask your JobHub admin to fix it.")
     except Exception:
         if (user or {}).get("id") and st.session_state.get("company_id") is None:
             return _no_company("JobHub cannot be reached, so your company's jobs cannot be opened yet. Try again in a minute.")
@@ -205,7 +207,7 @@ def vr_access_secret(data_dir: Path | str | None = None) -> bytes:
     env = os.environ.get("PLANREADER_SESSION_SECRET", "").strip()
     if env:
         return env.encode("utf-8")
-    root = Path(data_dir) if data_dir is not None else Path(__file__).resolve().parent / "planreader_data"
+    root = Path(data_dir) if data_dir is not None else planreader_data_dir()
     root.mkdir(parents=True, exist_ok=True)
     key_file = root / ".vr_access_secret"
     if key_file.is_file():
@@ -217,22 +219,22 @@ def vr_access_secret(data_dir: Path | str | None = None) -> bytes:
     return generated.encode("utf-8")
 
 
-def make_vr_access_token(slug: str, company: Any, *, data_dir: Path | str | None = None, secret: bytes | None = None) -> str:
-    """Deterministic HMAC-SHA256 link token bound to one published house slug and its owning company."""
+def make_vr_access_token(slug: str, company: Any, *, data_dir: Path | str | None = None, secret: bytes | None = None, view_only: bool = False) -> str:
+    """Deterministic HMAC-SHA256 link token bound to one published house slug and its owning company. ``view_only`` is the one for clients: it opens the house but cannot save over it."""
     co = normalize_company_id(company)
     if co is None:
         return ""
     clean = clean_vr_slug(slug)
     key = secret if secret is not None else vr_access_secret(data_dir)
-    payload = json.dumps(["vr_house", clean, co], separators=(",", ":")).encode("utf-8")
+    payload = json.dumps(["vr_house_view" if view_only else "vr_house", clean, co], separators=(",", ":")).encode("utf-8")
     return hmac.new(key, payload, hashlib.sha256).hexdigest()
 
 
-def verify_vr_access_token(slug: str, company: Any, token: str, *, data_dir: Path | str | None = None, secret: bytes | None = None) -> bool:
+def verify_vr_access_token(slug: str, company: Any, token: str, *, data_dir: Path | str | None = None, secret: bytes | None = None, view_only: bool = False) -> bool:
     """Constant-time verification that ``token`` grants access to ``slug`` for ``company``."""
     co = normalize_company_id(company)
     given = str(token or "").strip()
     if co is None or not given:
         return False
-    expected = make_vr_access_token(slug, co, data_dir=data_dir, secret=secret)
+    expected = make_vr_access_token(slug, co, data_dir=data_dir, secret=secret, view_only=view_only)
     return bool(expected) and hmac.compare_digest(given, expected)

@@ -123,11 +123,6 @@ try:
 except Exception:
     plan_line_editor = None
 
-try:
-    from openai import OpenAI
-except Exception:
-    OpenAI = None
-
 # Offline plan reader (no AI needed)
 try:
     from pb_planreader_offline import (
@@ -163,7 +158,6 @@ WORKSPACE_DIR.mkdir(parents=True, exist_ok=True)
 
 JOBHUB_DATABASE_URL = os.environ.get("JOBHUB_DATABASE_URL") or os.environ.get("DATABASE_URL") or ""
 JOBHUB_DB_PATH = os.environ.get("JOBHUB_DB_PATH", "")
-DEFAULT_OPENAI_MODEL = os.environ.get("OPENAI_MODEL", "gpt-5.6")
 # gemini-2.5-flash / 2.5-flash-lite / 2.5-pro were retired for new keys; a
 # GEMINI_MODEL env var naming a retired model is ignored rather than reused.
 _RETIRED_GEMINI_MODELS = {"gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.5-pro"}
@@ -172,8 +166,8 @@ if _candidate_gemini and _candidate_gemini not in _RETIRED_GEMINI_MODELS:
     DEFAULT_GEMINI_MODEL = _candidate_gemini
 else:
     DEFAULT_GEMINI_MODEL = "gemini-3.5-flash"
-DEFAULT_AI_PROVIDER = os.environ.get("AI_PROVIDER", "OpenAI")
-AI_PROVIDERS = ["OpenAI", "Google Gemini"]
+DEFAULT_AI_PROVIDER = "Google Gemini"
+AI_PROVIDERS = [DEFAULT_AI_PROVIDER]
 
 # The editable take-off columns, defined once in pb_takeoff_row_contract.
 TAKEOFF_COLUMNS = list(TAKEOFF_EDITABLE_FIELDS)
@@ -1103,7 +1097,7 @@ def authenticate_jobhub_user(bridge: JobHubBridge, username: str, password: str)
     active_filter = "AND COALESCE(active,1)=1" if "active" in cols else ""
     role_expr = "COALESCE(role,'employee') AS role" if "role" in cols else "'employee' AS role"
     employee_expr = "employee_id" if "employee_id" in cols else "NULL AS employee_id"
-    company_expr = "company_id" if "company_id" in cols else "NULL AS company_id"
+    company_expr = "company_id" if "company_id" in cols else "organization_id AS company_id" if "organization_id" in cols else "NULL AS company_id"
     rows = bridge.query(
         f"SELECT id,username,password_hash,{role_expr},{employee_expr},{company_expr} FROM app_users WHERE lower(username)=lower(?) {active_filter}",
         (username.strip(),),
@@ -1111,7 +1105,7 @@ def authenticate_jobhub_user(bridge: JobHubBridge, username: str, password: str)
     if not rows:
         return None
     user = rows[0]
-    if not verify_password(password, user.get("password_hash", "")):
+    if not verify_password(password, user.pop("password_hash", "")):      # never kept with the sign-in, which "Stay signed in" writes down
         return None
     return user
 
@@ -2930,20 +2924,8 @@ def generate_obj(workspace_id: int) -> str:
 
 
 # -----------------------------------------------------------------------------
-# OpenAI plan reading
+# AI plan reading
 # -----------------------------------------------------------------------------
-
-
-def resolve_openai_key(session_key: str = "") -> str:
-    if session_key.strip():
-        return session_key.strip()
-    try:
-        secret = st.secrets.get("OPENAI_API_KEY", "")
-        if secret:
-            return str(secret)
-    except Exception:
-        pass
-    return os.environ.get("OPENAI_API_KEY", "")
 
 
 def resolve_gemini_key(session_key: str = "") -> str:
@@ -2959,33 +2941,16 @@ def resolve_gemini_key(session_key: str = "") -> str:
 
 
 def resolve_ai_provider(session_provider: str = "") -> str:
-    if session_provider and session_provider in AI_PROVIDERS:
-        return session_provider
-    try:
-        secret = st.secrets.get("AI_PROVIDER", "")
-        if secret and secret in AI_PROVIDERS:
-            return str(secret)
-    except Exception:
-        pass
-    configured = os.environ.get("AI_PROVIDER", "")
-    return configured if configured in AI_PROVIDERS else DEFAULT_AI_PROVIDER
+    """Google Gemini is the only one, whatever an old AI_PROVIDER setting still says."""
+    return DEFAULT_AI_PROVIDER
 
 
 def resolve_ai_key(provider: str, session_key: str = "") -> str:
-    if provider == "Google Gemini":
-        return resolve_gemini_key(session_key)
-    return resolve_openai_key(session_key)
+    return resolve_gemini_key(session_key)
 
 
 def default_ai_model(provider: str) -> str:
-    if provider == "Google Gemini":
-        return DEFAULT_GEMINI_MODEL
-    return DEFAULT_OPENAI_MODEL
-
-
-def image_data_url(path: Path) -> str:
-    data = base64.b64encode(_ai_page_bytes(path)).decode("ascii")
-    return f"data:image/png;base64,{data}"
+    return DEFAULT_GEMINI_MODEL
 
 
 def ai_schema() -> dict[str, Any]:
@@ -3071,38 +3036,6 @@ def ai_schema() -> dict[str, Any]:
         "required": ["executive_summary", "drawing_issue", "takeoff_rows", "register_items", "model_masses", "model_openings", "unknowns"],
         "additionalProperties": False,
     }
-
-
-def _openai_generate(api_key: str, model: str, prompt: str, blocks: list[tuple[str, str]], schema: dict[str, Any], schema_name: str) -> dict[str, Any]:
-    if OpenAI is None:
-        raise RuntimeError("The openai Python package is not installed.")
-    if not api_key:
-        raise RuntimeError("OpenAI API key is not configured.")
-    client = OpenAI(api_key=api_key)
-    content: list[dict[str, Any]] = [{"type": "input_text", "text": prompt}]
-    for kind, value in blocks:
-        if kind == "text":
-            content.append({"type": "input_text", "text": value})
-        else:
-            content.append({"type": "input_image", "image_url": image_data_url(Path(value)), "detail": "high"})
-    try:
-        response = client.responses.create(
-            model=model,
-            input=[{"role": "user", "content": content}],
-            text={"format": {"type": "json_schema", "name": schema_name, "strict": True, "schema": schema}},
-        )
-        raw = response.output_text
-        data = json.loads(raw)
-    except Exception as structured_error:
-        fallback_prompt = prompt + "\nReturn valid JSON matching this schema exactly:\n" + json.dumps(schema)
-        fallback_content = [{"type": "input_text", "text": fallback_prompt}] + content[1:]
-        response = client.responses.create(model=model, input=[{"role": "user", "content": fallback_content}])
-        raw = response.output_text
-        match = re.search(r"\{.*\}", raw, re.DOTALL)
-        if not match:
-            raise RuntimeError(f"Structured output failed: {structured_error}; fallback did not return JSON.")
-        data = json.loads(match.group(0))
-    return data
 
 
 def _extract_json_from_text(text: str) -> dict[str, Any]:
@@ -3193,7 +3126,7 @@ def _gemini_generate(api_key: str, model: str, prompt: str, blocks: list[tuple[s
             if attempt >= 3:
                 raise RuntimeError(
                     f"Gemini is rate-limited (free-tier quota for {model}). Wait about {wait:.0f}s and try again, "
-                    "use a paid key, or switch providers. On the free tier gemini-3.5-flash-lite allows far more "
+                    "or use a paid key. On the free tier gemini-3.5-flash-lite allows far more "
                     "requests per minute for draft take-offs."
                 )
             last_error = f"Gemini rate-limited; retrying after {wait:.0f}s."
@@ -3218,28 +3151,25 @@ def _gemini_generate(api_key: str, model: str, prompt: str, blocks: list[tuple[s
 
 
 def run_ai_structured(provider: str, api_key: str, model: str, prompt: str, blocks: list[tuple[str, str]], schema: dict[str, Any], schema_name: str) -> dict[str, Any]:
-    if provider == "Google Gemini":
-        return _gemini_generate(api_key, model, prompt, blocks, schema, schema_name)
-    return _openai_generate(api_key, model, prompt, blocks, schema, schema_name)
+    return _gemini_generate(api_key, model, prompt, blocks, schema, schema_name)
 
 
 def _ai_error_hint(exc: Exception) -> str:
     msg = str(exc)
     low = msg.lower()
     if "api key" in low or "invalid_api_key" in low or "401" in msg or "403" in msg or "permission" in low:
-        return ("The AI provider rejected the API key. In Render go to your service and set OPENAI_API_KEY "
-                "(or set AI_PROVIDER to 'Google Gemini' with a GEMINI_API_KEY from aistudio.google.com for the free tier), "
-                "then redeploy. You can also paste a working key in the sidebar session key box.")
+        return ("Google Gemini rejected the API key. In Render go to your service and set GEMINI_API_KEY "
+                "(from aistudio.google.com), then redeploy. You can also paste a working key in the sidebar session key box.")
     if "rate-limited" in low or "retry after" in low or "retrying after" in low:
         return msg
     if "quota" in low or "rate limit" in low or "429" in msg or "insufficient" in low:
-        return "The AI provider is out of quota or rate-limited. Wait a moment, or switch providers in the sidebar."
+        return "The AI provider is out of quota or rate-limited. Wait a moment and try again."
     if "connection" in low or "timeout" in low or "max retries" in low or "dns" in low or "resolve" in low:
         return "Could not reach the AI provider from this server. Check network/outbound access and try again."
     return msg
 
 
-def run_ai_plan_read(workspace_id: int, page_ids: Sequence[int], api_key: str, model: str, provider: str = "OpenAI") -> dict[str, Any]:
+def run_ai_plan_read(workspace_id: int, page_ids: Sequence[int], api_key: str, model: str, provider: str = "Google Gemini") -> dict[str, Any]:
     if not page_ids:
         raise RuntimeError("Select at least one page.")
     pages = lquery(
@@ -3347,7 +3277,7 @@ def render_ai_schema() -> dict[str, Any]:
     }
 
 
-def run_ai_render_read(workspace_id: int, page_ids: Sequence[int], api_key: str, model: str, provider: str = "OpenAI") -> dict[str, Any]:
+def run_ai_render_read(workspace_id: int, page_ids: Sequence[int], api_key: str, model: str, provider: str = "Google Gemini") -> dict[str, Any]:
     """Read render / artist's impression images and extract building form for the 3D model.
 
     Uses the render as a secondary evidence source: form, storeys, roof, per-facade
@@ -5565,7 +5495,24 @@ def current_workspace() -> dict[str, Any] | None:
     return row
 
 
+@st.cache_resource
+def _sign_in_tries() -> dict[str, list[float]]:
+    return {}
+
+
+def too_many_sign_in_tries(username: str) -> bool:
+    """Ten wrong passwords for one username within 15 minutes, by anybody, close it until the oldest is 15 minutes old."""
+    tries, name = _sign_in_tries(), username.strip().lower()
+    recent = [t for t in tries.get(name, []) if time.monotonic() - t < 900]
+    if recent:
+        tries[name] = recent
+    else:
+        tries.pop(name, None)
+    return len(recent) >= 10
+
+
 def login_screen(bridge: JobHubBridge | None) -> None:
+    sign_in_tries = _sign_in_tries()
     app_css()
     hero()
     st.markdown("<div class='pb-card'>", unsafe_allow_html=True)
@@ -5574,17 +5521,24 @@ def login_screen(bridge: JobHubBridge | None) -> None:
         has_user_table = bool(bridge) and "app_users" in set(bridge.table_names())
     except Exception:
         has_user_table = False
-    if has_user_table:
+    online = os.environ.get("PLANREADER_ENV", "").strip().lower() == "production"
+    if bridge and not has_user_table and online:
+        st.error("JobHub cannot be reached, so nobody can sign in yet. Try again in a minute.")
+    elif has_user_table:
         st.caption("Use the same username and password as JobHub.")
         with st.form("login_form"):
             username = st.text_input("Username")
             password = st.text_input("Password", type="password")
             submitted = st.form_submit_button("Sign in", type="primary", use_container_width=True)
-        if submitted:
+        if submitted and too_many_sign_in_tries(username):
+            st.error("Too many wrong passwords for this username. Try again in 15 minutes.")
+        elif submitted:
             user = authenticate_jobhub_user(bridge, username, password)
             if user:
+                sign_in_tries.pop(username.strip().lower(), None)
                 st.session_state["planreader_user"] = user
                 st.rerun()
+            sign_in_tries.setdefault(username.strip().lower(), []).append(time.monotonic())
             st.error("Invalid username or password.")
     else:
         local_password = os.environ.get("PLANREADER_PASSWORD", "")
@@ -5597,6 +5551,8 @@ def login_screen(bridge: JobHubBridge | None) -> None:
                     st.session_state["planreader_user"] = {"username": "planreader", "role": "admin"}
                     st.rerun()
                 st.error("Incorrect password.")
+        elif online:
+            st.error("Sign-in is not set up. PlanReader needs the address of JobHub's database (JOBHUB_DATABASE_URL) before anybody can use it here.")
         else:
             st.info("No JobHub user table or PLANREADER_PASSWORD is configured. This local instance is open.")
             if st.button("Continue", type="primary"):
@@ -6166,7 +6122,7 @@ def load_ordered_takeoff_into_workspace(
             conn.close()
 
 
-def subscription_takeoff_page(workspace: dict[str, Any], session_api_key: str, ai_provider: str = "OpenAI") -> None:
+def subscription_takeoff_page(workspace: dict[str, Any], session_api_key: str, ai_provider: str = "Google Gemini") -> None:
     hero(workspace)
     target_row_id = st.session_state.pop("active_takeoff_row_id", None)
     if target_row_id:
@@ -6200,7 +6156,7 @@ def subscription_takeoff_page(workspace: dict[str, Any], session_api_key: str, a
             options={f"#{int(r.id)} · {r.page_label} · {r.page_type}":int(r.id) for r in pages.itertuples()}
             default=[label for label,rid in options.items() if bool(pages.loc[pages['id'].eq(rid),'selected'].iloc[0])][:6]
             selected=st.multiselect("Pages to analyse",list(options.keys()),default=default)
-            model=st.text_input("Model",value=default_ai_model(ai_provider),help="OpenAI uses the Responses API; Google Gemini uses the free-tier generateContent endpoint.")
+            model=st.text_input("Model",value=default_ai_model(ai_provider),help="The Google Gemini model that reads the pages.")
             st.markdown("<div class='pb-note'>AI is used to organise evidence and draft quantities. It is instructed not to invent dimensions. Every result remains editable and requires estimator review.</div>",unsafe_allow_html=True)
             if st.button("Run subscription-method plan read",type="primary",disabled=not bool(resolve_ai_key(ai_provider,session_api_key))):
                 try:
@@ -6222,7 +6178,7 @@ def subscription_takeoff_page(workspace: dict[str, Any], session_api_key: str, a
                     st.session_state.pop("latest_ai_result",None)
                     st.rerun()
             if not resolve_ai_key(ai_provider,session_api_key):
-                st.warning("Configure the AI API key (OPENAI_API_KEY or GEMINI_API_KEY) or enter a session key in the sidebar to enable AI plan reading. Manual mapping and 3D modelling still work without it.")
+                st.warning("Configure the Google Gemini API key (GEMINI_API_KEY) or enter a session key in the sidebar to enable AI plan reading. Manual mapping and 3D modelling still work without it.")
     with tabs[2]:
         takeoff_import_panel(int(workspace["id"]))
         scale_issues=scale_gate_issues(int(workspace["id"]))
@@ -7554,7 +7510,7 @@ def save_building_masses(workspace_id: int, records: Iterable[dict[str, Any]]) -
         conn.close()
 
 
-def model_3d_page(workspace:dict[str,Any], session_api_key: str = "", ai_provider: str = "OpenAI") -> None:
+def model_3d_page(workspace:dict[str,Any], session_api_key: str = "", ai_provider: str = "Google Gemini") -> None:
     hero(workspace)
     tabs=st.tabs(["Interactive model","Building masses","Doors & windows","Render / artist's impression","Model exports"])
     with tabs[0]:
@@ -7638,7 +7594,7 @@ def model_3d_page(workspace:dict[str,Any], session_api_key: str = "", ai_provide
                     st.session_state.pop("latest_render_result",None)
                     st.rerun()
             if not resolve_ai_key(ai_provider,session_api_key):
-                st.warning("Configure the AI API key (OPENAI_API_KEY or GEMINI_API_KEY) or enter a session key in the sidebar to read renders with AI.")
+                st.warning("Configure the Google Gemini API key (GEMINI_API_KEY) or enter a session key in the sidebar to read renders with AI.")
     with tabs[4]:
         obj=generate_obj(int(workspace["id"]))
         geometry=json.dumps({"masses":lquery("SELECT * FROM model_masses WHERE workspace_id=?",(workspace["id"],)),"openings":lquery("SELECT * FROM model_openings WHERE workspace_id=?",(workspace["id"],))},indent=2,default=str)
@@ -8410,14 +8366,13 @@ def offline_plan_reader_page(workspace: dict[str, Any]) -> None:
         """)
 
 
-def settings_page(workspace:dict[str,Any],bridge:JobHubBridge | None,session_api_key:str,ai_provider:str="OpenAI") -> None:
+def settings_page(workspace:dict[str,Any],bridge:JobHubBridge | None,session_api_key:str,ai_provider:str="Google Gemini") -> None:
     hero(workspace)
     st.write(f"App version: `{APP_VERSION}`")
     st.write(f"PlanReader data folder: `{DATA_DIR}`")
     st.write(f"Workspace folder: `{workspace_path(int(workspace['id']))}`")
     st.write(f"Drawing canvas: `{'available' if CANVAS_AVAILABLE else 'manual coordinate fallback'}`")
     st.write(f"AI provider: `{ai_provider}`")
-    st.write(f"OpenAI key: `{'configured' if resolve_openai_key(session_api_key) else 'not configured'}`")
     st.write(f"Gemini key: `{'configured' if resolve_gemini_key(session_api_key) else 'not configured'}`")
     st.write(f"JobHub bridge: `{'connected' if bridge else 'not configured'}`")
     if bridge:
@@ -8505,8 +8460,8 @@ def _main_rerun() -> None:
             st.rerun()
         st.stop()
     workspace_id=sidebar_workspace_selector(bridge)
-    ai_provider=st.sidebar.selectbox("AI provider",AI_PROVIDERS,index=AI_PROVIDERS.index(resolve_ai_provider()) if resolve_ai_provider() in AI_PROVIDERS else 0,help="OpenAI is pay-per-use. Google Gemini has a generous free tier and needs a GEMINI_API_KEY from AI Studio.")
-    session_api_key=st.sidebar.text_input("AI API key (session only)",type="password",help="Leave blank when OPENAI_API_KEY or GEMINI_API_KEY is configured in Render or Windows.")
+    ai_provider=resolve_ai_provider()
+    session_api_key=st.sidebar.text_input("Google Gemini API key (session only)",type="password",help="From Google AI Studio. Leave blank when GEMINI_API_KEY is configured in Render or Windows.")
     if resolve_ai_key(ai_provider,session_api_key):
         st.sidebar.success("AI plan reading ready")
     else:

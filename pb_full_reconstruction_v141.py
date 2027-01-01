@@ -55,7 +55,7 @@ def apply(app:Any)->None:
     if getattr(app,"_pb_full_reconstruction_v141_applied",False): return
     app._pb_full_reconstruction_v141_applied=True
     base=app.model_3d_page
-    def _model(workspace,session_api_key="",ai_provider="OpenAI"):
+    def _model(workspace,session_api_key="",ai_provider="Google Gemini"):
         panel(app,workspace)
         app.st.divider()
         return base(workspace,session_api_key,ai_provider)
