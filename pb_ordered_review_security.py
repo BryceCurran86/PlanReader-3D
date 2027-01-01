@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import sqlite3
 from typing import Mapping
+from pb_data_dir import planreader_data_dir
 
 _ALLOWED = {"admin", "developer", "estimator", "senior estimator"}
 
@@ -32,7 +33,7 @@ def scoped_ratebook_path(scope, *, base=None):
     if not scope:
         raise PermissionError("Authenticated company and estimator scope required")
     company, principal, _ = scope
-    root = Path(base) if base is not None else Path(__file__).resolve().parent / "planreader_data" / "ordered_scoped_ratebooks"
+    root = Path(base) if base is not None else planreader_data_dir() / "ordered_scoped_ratebooks"
     digest = hashlib.sha256(json.dumps([company, principal], separators=(",", ":")).encode()).hexdigest()
     root.mkdir(parents=True, exist_ok=True)
     path = root / (digest + ".db")

@@ -76,3 +76,24 @@ def test_offices_hospitals_and_schools_keep_windows_between_rooms():
     assert _settle(gap, "TREATMENT", "WAITING") == ([gap], [])
     assert is_a_home(["OFFICE", "BED 1", "KITCHEN"]) and is_a_home(["GARAGE", "STORE"])
     assert not is_a_home(["OFFICE", "OFFICE 2", "OFFICE 3", "KITCHEN"])
+
+
+def test_the_glass_beside_a_flats_front_door_onto_the_shared_lobby_stays():
+    gap = _gap()
+    assert _settle(gap, "LIVING", "LOBBY (no name on plan)") == ([gap], [])
+    kept, out = _settle(gap, "LIVING", "LOBBY")         # a room of a house that is only called a lobby is a room like any other
+    assert not kept and out
+
+
+def test_a_door_onto_the_shared_lobby_is_a_front_door_and_its_glass_a_sidelight():
+    from pb_residential_opening_takeoff import frames_joined, hardware, note_frames_side_by_side
+    shared = {"wall_location": "internal", "adjacent_room_names": ["LIVING", "LOBBY (no name on plan)"]}
+    door = {"opening_id": "d", "opening_category": "door", "bounds_pdf_pts": [100.0, 100.0, 117.0, 103.0], "opening_width_mm": 850.0, **shared}
+    glass = {"opening_id": "w", "opening_category": "window", "bounds_pdf_pts": [118.0, 100.0, 131.0, 103.0], "opening_width_mm": 650.0, **shared}
+    bedroom = {"opening_id": "b", "opening_category": "door", "bounds_pdf_pts": [300.0, 100.0, 316.0, 103.0], "opening_width_mm": 820.0,
+               "wall_location": "internal", "adjacent_room_names": ["LIVING", "BEDROOM"]}
+    rows = [door, glass, bedroom]
+    note_frames_side_by_side(rows, MM)
+    assert [o["opening_id"] for o in frames_joined(rows)[0]] == ["w"]
+    got = hardware(rows)
+    assert (got["entrance_sets"], got["passage_sets"], got["door_seals"]) == (1, 1, 1)

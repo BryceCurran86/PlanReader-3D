@@ -1,7 +1,7 @@
 import fitz
 import pytest
 
-from pb_residential_planted_ground import decks_by_their_own_paving, decks_read_with_a_lobby, decks_without_their_gardens, spaces_parted_at_their_doors
+from pb_residential_planted_ground import decks_by_their_own_paving, outline_round_its_lobbies, decks_read_with_a_lobby, decks_without_their_gardens, spaces_parted_at_their_doors
 
 MM = 35.2778          # 1:100
 GREEN, WHITE = (0.76, 0.85, 0.68), (1, 1, 1)
@@ -156,3 +156,53 @@ def test_an_outline_that_misses_the_lobby_says_so():
     from pb_residential_takeoff_schedule import house_outside_the_wall
     wall = {"status": "CANDIDATE", "outer_ring_pdf_pts": [[600, 600], [900, 600], [900, 900], [600, 900]]}
     assert house_outside_the_wall(wall, _paved(_lobby_floor()), (), MM) == ["LOBBY (no name on plan)"]
+
+
+LOBBY_ROW = {"display_name": "LOBBY (no name on plan)", "room_basis": "its_own_paving"}
+LEFT_ROW = {"display_name": "Unpaved space beside DECK", "room_basis": "left_beside_paving", "role": "unclassified_enclosed_region"}
+
+
+def _box(x0, y0, x1, y1):
+    return [[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]]
+
+
+def _house(*rings):
+    return {"status": "CANDIDATE", "basis": "traced", "outer_ring_pdf_pts": rings[0], "other_outer_rings_pdf_pts": list(rings[1:]), "perimeter_m": 99.0}
+
+
+def _has(envelope, x, y):
+    from shapely.geometry import Point
+    from pb_residential_wall_envelope import outline_shape
+    return outline_shape(envelope).contains(Point(x, y))
+
+
+# two flats either side of a lobby, 6 pt of wall between; a lift let into the left flat; an open void past the lobby's far end
+FLATS = [[[0, 0], [200, 0], [200, 100], [140, 100], [140, 160], [200, 160], [200, 300], [0, 300], [0, 0]], _box(306, 0, 500, 300)]
+LOBBY = {**LOBBY_ROW, "polygon_pdf_pts": _box(206, 0, 300, 300)}
+LIFT = {**LEFT_ROW, "polygon_pdf_pts": _box(146, 106, 200, 154)}
+VOID = {**LEFT_ROW, "polygon_pdf_pts": _box(206, 306, 300, 420)}
+
+
+def test_the_outline_takes_in_the_lobby_and_the_lift_but_not_the_open_void():
+    out = outline_round_its_lobbies(_house(*FLATS), [LOBBY, LIFT, VOID], mm_per_pt=MM)
+    assert _has(out, 250, 150) and _has(out, 170, 130) and not _has(out, 250, 380)
+    assert "other_outer_rings_pdf_pts" not in out and out["detached_part_count"] == 0
+    assert out["footprint_area_m2"] == pytest.approx(500 * 300 * (MM / 1000) ** 2, rel=0.01)
+    assert out["perimeter_m"] == pytest.approx(1600 * MM / 1000, rel=0.01) and out["traced_perimeter_m"] == 99.0
+
+
+def test_the_wall_two_flats_share_is_not_outside():
+    slit = [[0, 0], [99, 0], [99, 200], [102, 200], [102, 0], [200, 0], [200, 300], [0, 300], [0, 0]]
+    out = outline_round_its_lobbies(_house(slit), [{**LOBBY_ROW, "polygon_pdf_pts": _box(206, 0, 300, 300)}], mm_per_pt=MM)
+    assert _has(out, 100.5, 100)
+
+
+@pytest.mark.parametrize("rows", [[], [VOID], [{**LOBBY, "display_name": "MAIN ENTRY"}], [{**LOBBY, "polygon_pdf_pts": _box(800, 0, 900, 300)}],
+                                  [{**LOBBY, "polygon_pdf_pts": _box(20, 20, 100, 80)}]])
+def test_with_no_lobby_beside_the_building_the_outline_is_untouched(rows):
+    house = _house(*FLATS)
+    assert outline_round_its_lobbies(house, rows, mm_per_pt=MM) == house
+
+
+def test_an_outline_never_traced_stays_so():
+    assert outline_round_its_lobbies({"status": "ABSTAINED"}, [LOBBY], mm_per_pt=MM) == {"status": "ABSTAINED"}

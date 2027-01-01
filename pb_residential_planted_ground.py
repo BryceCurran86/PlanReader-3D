@@ -294,3 +294,52 @@ def decks_by_their_own_paving(regions: Iterable[Mapping[str, Any]], drawings: Se
             done.append({**_with_shape(r, g, m2), "region_id": f"{r['region_id']}-unnamed-{k + 1}", "labels": [], "role": "unclassified_enclosed_region",
                          "display_name": f"Unpaved space beside {r['display_name']}", "room_basis": "left_beside_paving"})
     return done
+
+
+WALL_BETWEEN_MM = 400.0                     # the thickest wall between a lobby and the flats or the lift beside it
+BOXED_IN = 0.85
+PARTY_WALL_MM = 250.0
+
+
+def outline_round_its_lobbies(envelope: Mapping[str, Any], regions: Iterable[Mapping[str, Any]], *, mm_per_pt: float) -> dict[str, Any]:
+    """The outside wall taken round a lobby that was first read as part of a deck, and so was left out of the building.
+
+    What stands beside the lobby goes in with it only when building closes it in on nearly every side, as it does a lift shaft; a void or a
+    planter has an open side and stays out."""
+    from shapely.geometry import Polygon
+    from shapely.ops import unary_union
+
+    from pb_residential_wall_envelope import outline_shape
+
+    house = outline_shape(envelope)
+    rows = [r for r in regions if r.get("room_basis") in ("its_own_paving", "left_beside_paving") and len(r.get("polygon_pdf_pts") or ()) >= 3]
+    shape_of = lambda r: Polygon(r["polygon_pdf_pts"], [h for h in r.get("interior_hole_rings_pdf_pts") or () if len(h) > 2]).buffer(0)
+    wall = WALL_BETWEEN_MM / mm_per_pt if mm_per_pt else 0.0
+    lobbies = [g for g in (shape_of(r) for r in rows if r.get("display_name") == NO_NAME_LOBBY) if house is not None and g.distance(house) <= wall]
+    lobbies = [g for g in lobbies if g.difference(house).area > 0.5 * g.area]
+    if not lobbies:
+        return dict(envelope)
+    inside = unary_union([house, *lobbies])
+    taken = list(lobbies)
+    for g in sorted((shape_of(r) for r in rows if r.get("room_basis") == "left_beside_paving"), key=lambda g: g.area):
+        edge = g.exterior
+        if edge.length and edge.intersection(inside.buffer(wall, join_style=2)).length >= BOXED_IN * edge.length:
+            taken.append(g)
+            inside = inside.union(g)
+    half = wall / 2.0
+    # only the walls beside what was taken in are closed up: every other corner of the outline stays as it was traced
+    beside = unary_union(taken).buffer(1.5 * wall, join_style=2)
+    closed = inside.union(inside.buffer(half, join_style=2).buffer(-half, join_style=2).intersection(beside))
+    # a slit thinner than a wall is the wall two flats share, not ground outside
+    slit = PARTY_WALL_MM / 2.0 / mm_per_pt
+    closed = closed.union(closed.buffer(slit, join_style=2).buffer(-slit, join_style=2))
+    # what the building now goes right round (a shaft, a cupboard) is in it
+    shapes = [Polygon(g.exterior) for g in getattr(closed, "geoms", [closed])]
+    m = mm_per_pt / 1000.0
+    shapes = sorted((g.simplify(0.05) for g in shapes if g.area * m * m >= MIN_PLANTED_M2), key=lambda g: -g.area)
+    x0, y0, x1, y1 = shapes[0].bounds
+    rings = [[[round(x, 3), round(y, 3)] for x, y in g.exterior.coords] for g in shapes]
+    kept = {k: v for k, v in envelope.items() if k != "other_outer_rings_pdf_pts"}
+    return {**kept, "outer_ring_pdf_pts": rings[0], **({"other_outer_rings_pdf_pts": rings[1:]} if rings[1:] else {}), "detached_part_count": len(rings) - 1,
+            "perimeter_m": round(sum(g.exterior.length for g in shapes) * m, 3), "footprint_area_m2": round(sum(g.area for g in shapes) * m * m, 3),
+            "bbox_m": [round((x1 - x0) * m, 3), round((y1 - y0) * m, 3)], "lobbies_taken_in": len(lobbies), "traced_perimeter_m": envelope.get("perimeter_m")}

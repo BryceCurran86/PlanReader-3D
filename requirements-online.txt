@@ -1,0 +1,9 @@
+# What reading a plan uses on the computer the measurements were checked on, and requirements.txt leaves out. The online image installs both.
+# RapidOCR reads text that is drawn or scanned (its models come inside the package: nothing is downloaded); scipy tells electrical symbols apart.
+# Reading one house takes about 1.3 GB with them, so the service needs the 2 GB plan.
+scipy==1.18.1
+rapidocr==3.9.2
+onnxruntime==1.30.0
+omegaconf==2.3.1
+pyclipper==1.4.0
+opencv-python==5.0.0.93

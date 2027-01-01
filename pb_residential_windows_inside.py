@@ -50,6 +50,7 @@ def windows_between_rooms_settled(openings: Sequence[Mapping[str, Any]], regions
                                   mm_per_pt: Optional[float], outline: Any = None) -> tuple[list[Mapping[str, Any]], list[dict[str, Any]]]:
     """(the openings, each inside "window" named for what it is, those that are no opening left out; what was left out and why)."""
     from pb_residential_plan_corrections import DRAWN_BY
+    from pb_residential_planted_ground import NO_NAME_LOBBY
     from pb_residential_wall_envelope import OUTDOOR_SPACE_RE
 
     rows = list(openings or ())
@@ -82,6 +83,9 @@ def windows_between_rooms_settled(openings: Sequence[Mapping[str, Any]], regions
                        and abs(int(m.group(1)) * float(m.group(2)) - wide) <= LEAVES_FIT_MM), None)
         if leaves and any(indoors(s) for s in sides) and (deep is None or deep >= WELL_INSIDE_MM):
             kept.append(dict(o, opening_category="robe_slider", named_by=leaves.group(0), printed_width_mm=int(leaves.group(1)) * float(leaves.group(2))))
+            continue
+        if NO_NAME_LOBBY in sides and sides[0] != sides[1]:        # the glass beside a flat's front door looks into the lobby the flats share
+            kept.append(o)
             continue
         nameless = any(_NO_NAME_RE.search(s or "") for s in sides)
         if not all(indoors(s) for s in sides) or (deep is None and (which[0] == which[1] or nameless)) or (deep is not None and deep < WELL_INSIDE_MM):

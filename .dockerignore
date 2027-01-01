@@ -1,0 +1,15 @@
+# Never in the online copy: the history, anything people saved, secrets, and what only development needs.
+.git
+.github
+.cursor
+planreader_data
+.env
+.env.*
+**/__pycache__
+**/node_modules
+vr-editor/dist
+vr-editor/tests
+documents
+benchmarks/sources
+tests
+docs
