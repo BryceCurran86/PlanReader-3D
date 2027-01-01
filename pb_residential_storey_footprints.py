@@ -219,7 +219,8 @@ def sheet_storey_title(lines: Sequence[str]) -> Optional[str]:
     found: dict[tuple[float, float], str] = {}
     for line in lines:
         text = re.sub(r"\s*\((?:UNIT|DWELLING|TOWNHOUSE|VILLA|LOT|TYPE)[^)]*\)$", "", " ".join(str(line).split()), flags=re.IGNORECASE)      # "(Units 1-4)" says whose floor it is
-        if len(text) <= 60 and re.search(r"\bPLANS?\s*$", text, re.IGNORECASE) and not re.search(
+        named_after = re.fullmatch(r"(?:PROPOSED )?FLOOR PLANS?(?: -)? " + _STOREY_RE.pattern + r"(?: (?:FLOOR|LEVEL))?", text, re.IGNORECASE)      # "Floor Plan Level 1"
+        if len(text) <= 60 and (named_after or re.search(r"\bPLANS?\s*$", text, re.IGNORECASE)) and not re.search(
                 r"\b(?:SITE|MANAGEMENT|AREA|CEILING|LANDSCAPE|DEMOLITION|SLAB|DRAINAGE|LIGHTING|ELECTRICAL|EXISTING)\b", text, re.IGNORECASE):
             span = storey_span(text)
             if span is not None:

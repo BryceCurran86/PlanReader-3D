@@ -288,6 +288,12 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
     # height sheets with OCR (label-paired figures only, never a default).
     height_ocr=_height_ocr_engine() if result.get("trace_method")=="outlined_vector_cad_review" else None
     heights=extract_floor_and_ceiling_heights(source,evidence_page_indices=height_pages,ocr_engine=height_ocr,floor_plan_page_index=page_index).to_dict()
+    if heights.get("ceiling_height_mm") is None and heights.get("plate_height_mm") is None and not heights.get("evidence_notes"):
+        from pb_residential_heights_ceilings import ceiling_height_lettered_as_lines
+        lettered,lettered_on=ceiling_height_lettered_as_lines(source,_height_ocr_engine())
+        if lettered is not None:
+            heights.update(status="AUTHENTICATED",ceiling_height_mm=lettered,ceiling_height_basis="ceiling_height_lettered_on_the_elevations",
+                           evidence_pages=tuple(sorted({*heights.get("evidence_pages",()),*lettered_on})))
     def _audit_openings(found):
         return build_opening_completeness_audit(
             found,result.get("rejected_openings",()),
