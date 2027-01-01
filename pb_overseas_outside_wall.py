@@ -28,6 +28,7 @@ MIN_ANGLED_MM = 500.0                   # a hatch line across a wall is shorter
 NEXT_ROOM_MM = 3000.0
 ROUND_A_NAME_MM = 1200.0
 SAME_LENGTH_MM = 150.0
+INSIDE_WALL_PT = 0.7
 TO_ITS_WALLS_MM = 200.0                 # a porch is read a little inside the walls round it
 WALL_SHADES = (0.25, 0.8)               # a grey fill; black is lettering, arrows and north points, and lighter is floor
 
@@ -326,7 +327,9 @@ def outside_wall_overseas(envelope: Mapping[str, Any], drawings: Sequence[Mappin
     s, (x0, y0, x1, y1) = mm_per_pt / 1000.0, parts[0].bounds
     rings = [[[round(x, 3), round(y, 3)] for x, y in g.exterior.coords] for g in parts]
     return dict({k: envelope[k] for k in ("schema_version", "review_only", "quantity_authorized", "commercial_publishable") if k in envelope},
-                basis="first_wall_met_from_outside", status="CANDIDATE", reason=None, wall_stroke_pt=round(weight, 3), wall_break_closed_mm=break_mm,
+                basis="first_wall_met_from_outside", status="CANDIDATE", reason=None, outline_stroke_pt=round(weight, 3),
+                # the walls inside are often drawn lighter than the outside one, and the rooms are finished by this weight
+                wall_stroke_pt=envelope.get("wall_stroke_pt") or round(min(weight, INSIDE_WALL_PT), 3), wall_break_closed_mm=break_mm,
                 perimeter_m=round(sum(g.exterior.length for g in parts) * s, 3), footprint_area_m2=round(sum(g.area for g in parts) * s * s, 3),
                 bbox_m=[round((x1 - x0) * s, 3), round((y1 - y0) * s, 3)], outer_ring_pdf_pts=rings[0],
                 **({"other_outer_rings_pdf_pts": rings[1:]} if rings[1:] else {}),

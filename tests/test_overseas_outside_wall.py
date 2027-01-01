@@ -57,6 +57,7 @@ def _size(found):
 def test_a_shared_wall_open_at_its_ends_is_taken_to_its_outer_face():
     found = _read(_terrace())
     assert found["status"] == "CANDIDATE" and found["reason"] is None
+    assert found["outline_stroke_pt"] == 1.44 and found["wall_stroke_pt"] == 0.7          # lighter walls inside still part the rooms
     assert _size(found) == (pytest.approx([8.0, 7.0], abs=0.02), pytest.approx(56.0, abs=0.2))
 
 

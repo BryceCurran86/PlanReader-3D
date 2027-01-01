@@ -70,3 +70,9 @@ def test_the_short_names_on_a_new_zealand_plan():
     assert [known_name(said, "NZ") for said in ("bed04", "En-s", "WD", "Laundry")] == ["BEDROOM 4", "ENSUITE", "ROBE", None]
     assert known_name("W/D", "US") is None                     # a washer and dryer there
     assert known_name("bed04", None) is None and known_name("bed04", "AU") is None
+
+
+def test_a_playroom_is_a_room():
+    from pb_overseas_room_names import known_name
+
+    assert [known_name("PLAYROOM", c) for c in ("GB", "US", "CA", "NZ")] == ["RUMPUS"] * 4 and known_name("PLAYROOM", "AU") is None

@@ -11,7 +11,7 @@ from typing import Optional
 
 _NORTH_AMERICA = (
     (r"(?:WALK[ -]?IN|W\.?I\.?)\s*(?:CLOSET|CLO?S?\.?|C\.?)", "WIR"), (r"(?:COAT|BROOM|HALL)\s+CLOSET", "CUPBOARD"), (r"LINEN\s+(?:CLOSET|CLO\.?)", "LINEN"),
-    (r"CLOSETS?|CLOS?\.", "ROBE"), (r"(?:GREAT|KEEPING|HEARTH|FAMILY|LIVING)\s*(?:ROOM|RM\.?)", "LIVING"), (r"BONUS\s*(?:ROOM|RM\.?)|REC(?:REATION)?\.?\s*(?:ROOM|RM\.?)|GAME\s*ROOM", "RUMPUS"),
+    (r"CLOSETS?|CLOS?\.", "ROBE"), (r"(?:GREAT|KEEPING|HEARTH|FAMILY|LIVING)\s*(?:ROOM|RM\.?)", "LIVING"), (r"BONUS\s*(?:ROOM|RM\.?)|REC(?:REATION)?\.?\s*(?:ROOM|RM\.?)|(?:GAMES?|PLAY)\s*ROOM", "RUMPUS"),
     (r"(?:BREAKFAST|MORNING)(?:\s+(?:NOOK|ROOM|AREA))?|NOOK|DINETTE|EAT[ -]IN", "MEALS"), (r"DEN|LIBRARY", "STUDY"), (r"(?:HALF|1/2|POWDER)\s*(?:BATH|ROOM|RM\.?)|WASHROOM", "POWDER"),
     (r"UTILITY(?:\s*(?:ROOM|RM\.?))?", "LAUNDRY"), (r"(?:MASTER|PRIMARY|OWNER'?S)\s*(?:BATH(?:ROOM)?|BA\.?)", "ENSUITE"),
     (r"(?:PRIMARY|OWNER'?S|MASTER)\s*(?:SUITE|BED(?:ROOM)?|BR\.?)", "MASTER BEDROOM"), (r"(?:MECH(?:ANICAL)?|FURNACE)\.?(?:\s*(?:ROOM|RM\.?))?", "STORAGE"),
@@ -21,10 +21,11 @@ _NORTH_AMERICA = (
 _UNITED_KINGDOM = (
     (r"(?:AIRING|STORE|BOILER)\s+CUPBOARD|A/?C\s+CUPBOARD", "CUPBOARD"), (r"(?:BUILT[ -]IN\s+)?WARDROBES?", "ROBE"), (r"DRESSING(?:\s*(?:ROOM|AREA))?", "WIR"),
     (r"UTILITY(?:\s*ROOM)?", "LAUNDRY"), (r"(?:DOWNSTAIRS\s+)?CLOAK(?:S|ROOM)?|CLKS?", "POWDER"), (r"SNUG", "SITTING"), (r"RECEPTION(?:\s*ROOM)?|DRAWING\s*ROOM", "LIVING"),
-    (r"CONSERVATORY|ORANGERY|GARDEN\s+ROOM", "SUN ROOM"), (r"LANDING", "HALL"), (r"BREAKFAST(?:\s+(?:ROOM|AREA))?", "MEALS"), (r"LARDER", "PANTRY"), (r"SHOWER\s*ROOM", "BATHROOM"),
+    (r"CONSERVATORY|ORANGERY|GARDEN\s+ROOM", "SUN ROOM"), (r"LANDING", "HALL"), (r"BREAKFAST(?:\s+(?:ROOM|AREA))?", "MEALS"), (r"LARDER", "PANTRY"), (r"PLAY\s*ROOM|GAMES\s*ROOM", "RUMPUS"), (r"SHOWER\s*ROOM", "BATHROOM"),
     (r"BOX\s*ROOM", "STORE"), (r"(?:KITCHEN|KIT)\s*/\s*DINER", "KITCHEN / DINING"), (r"(?:LIVING|LOUNGE)\s*/\s*DINER", "LIVING / DINING"),
 )
 _NEW_ZEALAND = (
+    (r"PLAY\s*ROOM", "RUMPUS"),
     (r"BED", "BEDROOM"), (r"EN-?S", "ENSUITE"), (r"W/?D|W'?ROBE|WARDROBES?", "ROBE"), (r"SEP(?:ARATE)?\.?\s*(?:WC|TOILET)", "WC"), (r"DRESSING(?:\s*ROOM)?", "WIR"),
 )
 _BY_COUNTRY = {"US": _NORTH_AMERICA, "CA": _NORTH_AMERICA, "GB": _UNITED_KINGDOM, "NZ": _NEW_ZEALAND}
