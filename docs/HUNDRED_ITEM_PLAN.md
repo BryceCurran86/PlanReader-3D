@@ -67,7 +67,7 @@ An item is ticked only when it is coded, wired into the plan-reading order or th
 - [x] 51. Wall framing members: studs, noggings, plates by wall
 - [x] 52. Steel beams and posts from the structural plan and schedule
 - [x] 53. Timber beams, bearers and joists
-- [x] 54. Footings: strip, pad and pier counts and volumes, where the set prints a size (from a footing schedule, a sized note, or the pier symbol in the structural legend). No depth printed means a count and no volume
+- [ ] 54. Footings: strip, pad and pier counts and volumes (partly done: read where the set prints a size in a footing schedule or note, or shows a pier symbol in the structural legend. No printed depth means a count and no volume. They show in the ground floor's take-off, so a set with no floor plan the app can read shows none)
 - [x] 55. Bracing and tie-downs from the bracing plan
 - [x] 56. Block and brick counts by wall, for houses clad in one masonry material
 - [ ] 57. Retaining walls (partly done: length read from a printed length, a named layer, the legend, or two lines drawn beside its own name; any other wall is only counted)
