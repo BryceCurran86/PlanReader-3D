@@ -1333,6 +1333,7 @@ def trace_outlined_vector_floor_plan(
     dpi_ocr: int = 180,
     read_at_mm_per_pt: Optional[float] = None,
     grey_walls: bool = False,
+    beside_other_views: bool = False,
 ) -> dict[str, Any]:
     """General ISO-128 CAD wall + drawn-frame + ROI-OCR floor plan review tracer.
 
@@ -1417,18 +1418,36 @@ def trace_outlined_vector_floor_plan(
                 except Exception:
                     continue
 
+        sheet_drawings = shared_native_drawings(page)
+        if beside_other_views:
+            # the plan shares its sheet with elevations: read its own part of the sheet and nothing else
+            from pb_residential_plan_beside_elevations import plan_part_of_sheet, within
+            part = plan_part_of_sheet(page, all_tokens, sheet_drawings, _OUTLINED_ROOM_RE)
+            if part is None:
+                return {
+                    "page_index": page_index,
+                    "source_sha256": digest,
+                    "status": "ABSTAINED",
+                    "reason": "mixed_sheet_requires_isolation",
+                    "review_only": True,
+                    "quantity_authorized": False,
+                    "commercial_publishable": False,
+                }
+            all_tokens = [tk for tk in all_tokens if within(tk["bbox"], part)]
+            sheet_drawings = [d for d in sheet_drawings if d.get("rect") is not None and within(d["rect"], part)]
+
         # Written dimensions govern: a sheet saved at another paper size still prints the scale it was drawn at.
         from pb_residential_scale_chains import TOLERANCE as _SCALE_TOLERANCE, areas_confirm_scale, check_scale_against_chains, dimensions_confirm, doors_confirm_scale, paper_confirms_scale, scale_from_chains, scale_from_room_sizes
 
         figures = [(str(w[4]), tuple(float(v) for v in w[:4])) for w in page_text(page, "words") or ()]
         figures += [(tk["text"], tuple(tk["bbox"])) for tk in all_tokens]
-        by_dimensions = scale_from_chains(figures, shared_native_drawings(page))
+        by_dimensions = scale_from_chains(figures, sheet_drawings)
         combined_scale_text = native_text + "\n" + "\n".join(str(tk["text"]) for tk in all_tokens)
         printed_ratios = sorted({int(m.group(1)) for m in _SCALE_RATIO_RE.finditer(combined_scale_text) if 20 <= int(m.group(1)) <= 500})
         if not by_dimensions and len(printed_ratios) > 1:
             # a sheet that prints several scales (e.g. "SCALE 1:100" on plan + "1:200 @ A3" in title block):
             # the plan is drawn at the one its own dimensions come out right at, or prefer non-"@ A3" plan scale (1:100/1:50)
-            agreed = [n for n in printed_ratios if dimensions_confirm((25.4 / 72.0) * n, figures, shared_native_drawings(page))]
+            agreed = [n for n in printed_ratios if dimensions_confirm((25.4 / 72.0) * n, figures, sheet_drawings)]
             if len(agreed) == 1:
                 scale_ratio = agreed[0]
             elif 100 in printed_ratios and 200 in printed_ratios and re.search(r"1\s*:\s*200\s*@\s*A3", combined_scale_text, re.I):
@@ -1464,7 +1483,7 @@ def trace_outlined_vector_floor_plan(
         else:
             mm_per_pt = (25.4 / 72.0) * float(scale_ratio)
 
-        if check_scale_against_chains(figures, shared_native_drawings(page), mm_per_pt).get("reason") == "conflicting_dimension_chain_scales":
+        if check_scale_against_chains(figures, sheet_drawings, mm_per_pt).get("reason") == "conflicting_dimension_chain_scales":
             return {
                 "page_index": page_index,
                 "source_sha256": digest,
@@ -1551,7 +1570,7 @@ def trace_outlined_vector_floor_plan(
             room_anchors += [{"name": name, "cx": x, "cy": y, "source": "room_schedule"} for name, x, y in numbered_rooms]
 
         # 3. Reuse proven preflight wall-band collectors + ISO-128 CAD heavy structural cut strokes
-        drw = shared_native_drawings(page)
+        drw = sheet_drawings
         if grey_walls:
             from pb_residential_grey_walls import old_walls_in_black
             drw = old_walls_in_black(drw, mm_per_pt)
@@ -2542,8 +2561,8 @@ def trace_outlined_vector_floor_plan(
         if not grey_walls and exterior_wall_envelope.get("status") != "CANDIDATE":
             # the black walls alone do not close: on an alteration plan the old house may be drawn in grey beside them
             from pb_residential_grey_walls import grey_wall_tone
-            if grey_wall_tone(shared_native_drawings(page), mm_per_pt) is not None:
-                again = trace_outlined_vector_floor_plan(source, page_index, ocr_engine=ocr_engine, dpi_ocr=dpi_ocr,
+            if grey_wall_tone(sheet_drawings, mm_per_pt) is not None:
+                again = trace_outlined_vector_floor_plan(source, page_index, ocr_engine=ocr_engine, dpi_ocr=dpi_ocr, beside_other_views=beside_other_views,
                                                          read_at_mm_per_pt=read_at_mm_per_pt, grey_walls=True)
                 if again.get("source_sha256") != digest or again.get("page_index") != page_index:
                     raise ValueError("outlined_vector_retry_source_identity_mismatch")
@@ -2552,7 +2571,7 @@ def trace_outlined_vector_floor_plan(
         if scale_confirmed_by is None and not read_at_mm_per_pt:
             others = [by_rooms["mm_per_pt"]] if by_rooms else [v for v in printed_scales if abs(v / mm_per_pt - 1.0) > 0.01] if len(printed_scales) == 2 else []
             for other in others:
-                again = trace_outlined_vector_floor_plan(source, page_index, ocr_engine=ocr_engine, dpi_ocr=dpi_ocr, read_at_mm_per_pt=other)
+                again = trace_outlined_vector_floor_plan(source, page_index, ocr_engine=ocr_engine, dpi_ocr=dpi_ocr, beside_other_views=beside_other_views, read_at_mm_per_pt=other)
                 if (again.get("source_sha256") != digest or type(again.get("page_index")) is not int
                         or again.get("page_index") != page_index):
                     raise ValueError("outlined_vector_retry_source_identity_mismatch")

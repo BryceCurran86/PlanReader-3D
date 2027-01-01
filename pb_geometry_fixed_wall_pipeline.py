@@ -530,7 +530,7 @@ def _run_upright_geometry(pdf_path, *, expected_source_sha256=None, progress=lam
             try: shared_ocr=begun.result()
             except Exception: pass  # asked for again where it is needed
         return shared_ocr
-    def _outlined_review(page_index,stages):
+    def _outlined_review(page_index,stages,beside_other_views=False):
         nonlocal shared_ocr
         from pb_residential_ingestion_suite import trace_outlined_vector_floor_plan
         _reader_awake()
@@ -541,7 +541,7 @@ def _run_upright_geometry(pdf_path, *, expected_source_sha256=None, progress=lam
             except Exception:
                 shared_ocr=None
         _read_sheets_ahead(page_index)
-        traced=trace_outlined_vector_floor_plan(source,page_index,ocr_engine=shared_ocr)
+        traced=trace_outlined_vector_floor_plan(source,page_index,ocr_engine=shared_ocr,**({'beside_other_views':True} if beside_other_views else {}))
         stages.require_identity(traced)
         if traced.get('status')!='CANDIDATE' or not traced.get('mm_per_pt'):
             raise ValueError(traced.get('reason') or 'outlined_vector_cad_unavailable')
@@ -575,7 +575,9 @@ def _run_upright_geometry(pdf_path, *, expected_source_sha256=None, progress=lam
         stages=_PageStageOrder(digest,d.page_index,route,progress)
         # A bound floor plan accompanied only by its legend is not a second
         # physical drawing. All real mixed drawing types remain blocked.
-        if not structural_plan_with_legend_only(d):
+        # A plan drawn with its own elevations is read by itself where its part of the sheet can be told from theirs.
+        beside_views=not structural_plan_with_legend_only(d)
+        if beside_views and route!='outlined_vector_cad':
             reason='mixed_sheet_requires_isolation'
             reports.append(dict(page_index=d.page_index,status='ABSTAINED',reason=reason,
                                 stage_order=[],pipeline_receipt=stages.receipt(accepted=False,reason=reason)))
@@ -603,7 +605,7 @@ def _run_upright_geometry(pdf_path, *, expected_source_sha256=None, progress=lam
                 stages.require_candidate(result)
                 dimension_stage=trace.get("dimension_reference_stage")
             elif route=='outlined_vector_cad':
-                result,dimension_stage=_outlined_review(d.page_index,stages)
+                result,dimension_stage=_outlined_review(d.page_index,stages,beside_views)
             else:
                 dimension_review=None
                 if route=='native_vector': _wake_the_reader(d.page_index)
