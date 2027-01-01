@@ -16,8 +16,11 @@ import io
 import json
 from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
+
 from xml.sax.saxutils import escape
 import zipfile
+
+from pb_region import costing_in_local_units, current, heading, measure, page_size, say, tax_rate
 
 COMMERCIAL_OUTPUTS_SCHEMA_VERSION = "1.0.0"
 
@@ -49,6 +52,10 @@ def _classify_line_to_trade_pack(rate_key: str, item_name: str) -> str:
 # ---------------------------------------------------------------------------
 # T61: Branded Client Quotation PDF generator (reportlab)
 # ---------------------------------------------------------------------------
+def _cash(amount: float) -> str:
+    return f"{current().symbol}{amount:,.2f}"
+
+
 def generate_client_quote_pdf(
     live_costing: Mapping[str, Any],
     *,
@@ -60,11 +67,11 @@ def generate_client_quote_pdf(
 ) -> bytes:
     """Generate a clean, branded customer-ready residential Quotation PDF (zero third-party names)."""
     from reportlab.lib import colors
-    from reportlab.lib.pagesizes import A4
     from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
     from reportlab.lib.units import mm
     from reportlab.platypus import Image as RLImage, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
+    live_costing = costing_in_local_units(live_costing)
     comp = dict(company_profile or {})
     company_name = str(comp.get("company_name") or "PlanReader Estimating").strip()
     abn = str(comp.get("company_abn") or "").strip()
@@ -75,12 +82,14 @@ def generate_client_quote_pdf(
     logo_path = comp.get("logo_path")
 
     buf = io.BytesIO()
-    doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=16 * mm, rightMargin=16 * mm, topMargin=16 * mm, bottomMargin=16 * mm)
+    doc = SimpleDocTemplate(buf, pagesize=page_size(), leftMargin=16 * mm, rightMargin=16 * mm, topMargin=16 * mm, bottomMargin=16 * mm)
     styles = getSampleStyleSheet()
     title_st = ParagraphStyle("QuoteTitle", parent=styles["Heading1"], fontSize=18, textColor=colors.HexColor("#1b2a38"), spaceAfter=4)
     sub_st = ParagraphStyle("QuoteSub", parent=styles["Normal"], fontSize=9, textColor=colors.HexColor("#4f5d6b"))
     h2_st = ParagraphStyle("QuoteH2", parent=styles["Heading2"], fontSize=12, textColor=colors.HexColor("#1b2a38"), spaceBefore=10, spaceAfter=4)
     body_st = ParagraphStyle("QuoteBody", parent=styles["Normal"], fontSize=8.5, leading=12)
+
+    head_st = ParagraphStyle("QuoteHead", parent=body_st, fontName="Helvetica-Bold", fontSize=8, textColor=colors.white, alignment=2)
 
     story: list[Any] = []
     if logo_path and Path(str(logo_path)).is_file():
@@ -91,7 +100,7 @@ def generate_client_quote_pdf(
             pass
 
     story.append(Paragraph(company_name, title_st))
-    meta_bits = [b for b in (f"ABN: {abn}" if abn else "", f"Licence: {licence}" if licence else "", phone, email) if b]
+    meta_bits = [b for b in (f"{current().business_number}: {abn}" if abn else "", f"Licence: {licence}" if licence else "", phone, email) if b]
     if meta_bits:
         story.append(Paragraph(" · ".join(meta_bits), sub_st))
     story.append(Spacer(1, 4 * mm))
@@ -128,22 +137,22 @@ def generate_client_quote_pdf(
     story.append(Spacer(1, 5 * mm))
     story.append(Paragraph("Schedule of Measured Trade Works", h2_st))
 
-    rows: list[list[Any]] = [["Trade / Item", "Qty", "Unit", "Rate (AUD)", "Total Ex GST"]]
+    rows: list[list[Any]] = [["Trade / Item", "Qty", "Unit", say("Rate (AUD)"), Paragraph(say("Total Ex GST"), head_st)]]
     review_rows: list[int] = []
     for ln in live_costing.get("lines") or ():
         qty = float(ln.get("effective_quantity") or ln.get("quantity") or 0.0)  # as priced, with its waste
         if qty <= 0:
             continue
         rows.append([
-            Paragraph(escape(str(ln.get("item") or ln.get("rate_key") or "")), body_st),
+            Paragraph(escape(say(str(ln.get("item") or ln.get("rate_key") or ""))), body_st),
             f"{qty:,.2f}",
             str(ln.get("unit") or ""),
-            f"${float(ln.get('unit_rate') or 0.0):,.2f}",
-            f"${float(ln.get('line_total') or 0.0):,.2f}",
+            _cash(float(ln.get('unit_rate') or 0.0)),
+            _cash(float(ln.get('line_total') or 0.0)),
         ])
         if ln.get("check_first"):
             review_rows.append(len(rows))
-            rows.append([Paragraph(f"Check first: {escape(str(ln['check_first']))}", body_st), "", "", "", ""])
+            rows.append([Paragraph(f"Check first: {escape(say(str(ln['check_first'])))}", body_st), "", "", "", ""])
 
     tbl = Table(rows, colWidths=[92 * mm, 18 * mm, 16 * mm, 24 * mm, 28 * mm], repeatRows=1)
     tbl.setStyle(TableStyle([
@@ -166,10 +175,10 @@ def generate_client_quote_pdf(
     grand = float(live_costing.get("grand_total_inc_gst") or 0.0)
     totals = Table(
         [
-            ["Subtotal (Ex GST)", f"${sub_ex:,.2f}"],
-            [f"Builder Margin ({float(live_costing.get('margin_pct') or 0.0):.1f}%)", f"${margin_amt:,.2f}"],
-            [f"GST ({float(live_costing.get('gst_pct') or 10.0):.1f}%)", f"${gst_amt:,.2f}"],
-            ["GRAND TOTAL (INC GST · AUD)", f"${grand:,.2f}"],
+            [say("Subtotal (Ex GST)"), _cash(sub_ex)],
+            [f"Builder Margin ({float(live_costing.get('margin_pct') or 0.0):.1f}%)", _cash(margin_amt)],
+            [say(f"GST ({tax_rate(live_costing.get('gst_pct')):.4g}%)") if current().code != "AU" else f"GST ({tax_rate(live_costing.get('gst_pct')):.1f}%)", _cash(gst_amt)],
+            [say("GRAND TOTAL (INC GST · AUD)"), _cash(grand)],
         ],
         colWidths=[136 * mm, 42 * mm],
     )
@@ -188,17 +197,17 @@ def generate_client_quote_pdf(
     for heading, key in (("What is included", "inclusions"), ("Allowances, to be confirmed", "allowances"), ("What is not included", "exclusions")):
         if (scope or {}).get(key):
             story.append(Paragraph(heading, h2_st))
-            story.append(Paragraph("<br/>".join(f"\u2022 {escape(str(x))}" for x in scope[key]), body_st))
+            story.append(Paragraph("<br/>".join(f"\u2022 {escape(say(str(x)))}" for x in scope[key]), body_st))
     story.append(Paragraph("Standard Progress Payment Stages", h2_st))
     stages = Table(
         [
-            ["Stage", "%", "Amount (Inc GST)"],
-            ["1. Deposit", "5%", f"${grand * 0.05:,.2f}"],
-            ["2. Base / Slab Stage", "15%", f"${grand * 0.15:,.2f}"],
-            ["3. Frame Stage", "20%", f"${grand * 0.20:,.2f}"],
-            ["4. Enclosed / Lock-up Stage", "35%", f"${grand * 0.35:,.2f}"],
-            ["5. Fixing Stage", "15%", f"${grand * 0.15:,.2f}"],
-            ["6. Practical Completion", "10%", f"${grand * 0.10:,.2f}"],
+            ["Stage", "%", say("Amount (Inc GST)")],
+            ["1. Deposit", "5%", _cash(grand * 0.05)],
+            ["2. Base / Slab Stage", "15%", _cash(grand * 0.15)],
+            ["3. Frame Stage", "20%", _cash(grand * 0.20)],
+            ["4. Enclosed / Lock-up Stage", "35%", _cash(grand * 0.35)],
+            ["5. Fixing Stage", "15%", _cash(grand * 0.15)],
+            ["6. Practical Completion", "10%", _cash(grand * 0.10)],
         ],
         colWidths=[116 * mm, 20 * mm, 42 * mm],
     )
@@ -263,7 +272,7 @@ def generate_subcontractor_rfq_packs(
                 "subtotal_ex_gst": sub_total,
                 "margin_pct": 0.0,
                 "margin_amount": 0.0,
-                "gst_pct": 10.0,
+                "gst_pct": current().tax_percent,
                 "gst_amount": round(sub_total * 0.10, 2),
                 "grand_total_inc_gst": round(sub_total * 1.10, 2),
             }
@@ -286,7 +295,7 @@ def generate_subcontractor_rfq_packs(
             for pk in purchasing_packs["packs"]:
                 pw.writerow([pk["trade"], pk["product"], pk["net_qty"], pk["waste_pct"], pk["order_packs"], pk["pack_unit"], pk.get("status", "")])
             for pk in purchasing_packs.get("not_ordered") or ():
-                pw.writerow([pk["trade"], pk["product"], "", "", "", "", "Not ordered. " + pk["why"]])
+                pw.writerow([pk["trade"], pk["product"], "", "", "", "", say("Not ordered. " + pk["why"])])
             zf.writestr("Material_Purchasing_Packs.csv", pbuf.getvalue().encode("utf-8"))
 
     return {
@@ -313,6 +322,8 @@ def export_formula_boq_xlsx(
     from openpyxl.styles import Alignment, Font, PatternFill
 
     wb = openpyxl.Workbook()
+    live_costing = costing_in_local_units(live_costing)
+    cash = f'{current().symbol}#,##0.00'
     hdr_fill = PatternFill("solid", fgColor="1B2A38")
     hdr_font = Font(bold=True, color="FFFFFF")
     bold_font = Font(bold=True)
@@ -332,7 +343,7 @@ def export_formula_boq_xlsx(
     ws_cost = wb.create_sheet("Trade Costing")
     cost_headers = [
         "Rate Key", "Trade Package", "Item", "Net Qty", "Waste %", "Order Qty", "Unit",
-        "Labour Rate", "Material Rate", "Subcontract Rate", "Unit Rate", "Line Total Ex GST", "Check first",
+        "Labour Rate", "Material Rate", "Subcontract Rate", "Unit Rate", say("Line Total Ex GST"), "Check first",
     ]
     ws_cost.append(cost_headers)
     for cell in ws_cost[1]:
@@ -356,52 +367,52 @@ def export_formula_boq_xlsx(
         if abs((lr + mr + sr) - ur) > 0.01:
             lr, mr, sr = 0.0, 0.0, ur
         ws_cost.append([
-            rk, pkg, item, round(qty, 4), waste / 100.0,
+            rk, pkg, say(item), round(qty, 4), waste / 100.0,
             f"=ROUND(D{row_idx}*(1+E{row_idx}),3)",
             str(ln.get("unit") or ""),
             lr, mr, sr,
             f"=SUM(H{row_idx}:J{row_idx})",
             f"=ROUND(F{row_idx}*K{row_idx},2)",
-            str(ln.get("check_first") or ""),
+            say(str(ln.get("check_first") or "")),
         ])
         ws_cost[f"M{row_idx}"].data_type = "s"
         ws_cost[f"E{row_idx}"].number_format = "0.0%"
         for col in ("H", "I", "J", "K", "L"):
-            ws_cost[f"{col}{row_idx}"].number_format = "$#,##0.00"
+            ws_cost[f"{col}{row_idx}"].number_format = cash
         row_idx += 1
 
     last_cost_row = max(2, row_idx - 1)
-    ws_cost.append(["", "", "SUBTOTAL EX GST", "", "", "", "", "", "", "", "", f"=SUM(L2:L{last_cost_row})"])
+    ws_cost.append(["", "", say("SUBTOTAL EX GST"), "", "", "", "", "", "", "", "", f"=SUM(L2:L{last_cost_row})"])
     ws_cost[f"L{row_idx}"].font = bold_font
-    ws_cost[f"L{row_idx}"].number_format = "$#,##0.00"
+    ws_cost[f"L{row_idx}"].number_format = cash
 
     # Link Executive Summary totals directly to Trade Costing via live formulas!
     margin_frac = float(live_costing.get("margin_pct") or 0.0) / 100.0
-    gst_frac = float(live_costing.get("gst_pct") or 10.0) / 100.0
+    gst_frac = tax_rate(live_costing.get("gst_pct")) / 100.0
     ws_sum["A5"] = "Metric"
-    ws_sum["B5"] = "Value (AUD)"
+    ws_sum["B5"] = say("Value (AUD)")
     ws_sum["A5"].fill = hdr_fill
     ws_sum["A5"].font = hdr_font
     ws_sum["B5"].fill = hdr_fill
     ws_sum["B5"].font = hdr_font
-    ws_sum["A6"], ws_sum["B6"] = "Measured Direct Cost Subtotal (Ex GST)", f"='Trade Costing'!L{row_idx}"
+    ws_sum["A6"], ws_sum["B6"] = say("Measured Direct Cost Subtotal (Ex GST)"), f"='Trade Costing'!L{row_idx}"
     ws_sum["A7"], ws_sum["B7"] = "Builder Margin Rate", margin_frac
     ws_sum["A8"], ws_sum["B8"] = "Builder Margin Amount", "=ROUND(B6*B7,2)"
-    ws_sum["A9"], ws_sum["B9"] = "Total Before GST", "=ROUND(B6+B8,2)"
-    ws_sum["A10"], ws_sum["B10"] = "GST Rate", gst_frac
-    ws_sum["A11"], ws_sum["B11"] = "GST Amount", "=ROUND(B9*B10,2)"
-    ws_sum["A12"], ws_sum["B12"] = "GRAND TOTAL (INC GST)", "=ROUND(B9+B11,2)"
+    ws_sum["A9"], ws_sum["B9"] = say("Total Before GST"), "=ROUND(B6+B8,2)"
+    ws_sum["A10"], ws_sum["B10"] = say("GST Rate"), gst_frac
+    ws_sum["A11"], ws_sum["B11"] = say("GST Amount"), "=ROUND(B9*B10,2)"
+    ws_sum["A12"], ws_sum["B12"] = say("GRAND TOTAL (INC GST)"), "=ROUND(B9+B11,2)"
     ws_sum["A12"].font = bold_font
     ws_sum["B12"].font = bold_font
     for r in (6, 8, 9, 11, 12):
-        ws_sum[f"B{r}"].number_format = "$#,##0.00"
+        ws_sum[f"B{r}"].number_format = cash
     for r in (7, 10):
         ws_sum[f"B{r}"].number_format = "0.0%"
 
     # Sheet 3: Room Schedule
     ws_rooms = wb.create_sheet("Room Schedule")
-    ws_rooms.append(["Room", "Floor Finish", "Floor Area (m²)", "Ceiling Profile", "Ceiling Area (m²)", "Net Wall Area (m²)",
-                     "Region ID", "Scope / review"])
+    ws_rooms.append([heading(t) for t in ("Room", "Floor Finish", "Floor Area (m²)", "Ceiling Profile", "Ceiling Area (m²)", "Net Wall Area (m²)",
+                                          "Region ID", "Scope / review")])
     for cell in ws_rooms[1]:
         cell.fill = hdr_fill
         cell.font = hdr_font
@@ -423,7 +434,7 @@ def export_formula_boq_xlsx(
     wl_by_id = {room_id(r): r for r in wl_rooms if room_id(r) and wall_ids[room_id(r)] == 1}
 
     def area(value):
-        return round(float(value), 3) if value is not None else None
+        return round(measure(float(value), "m²")[0], 3) if value is not None else None
 
     rr = 2
     for fr in fl_rooms:
@@ -443,7 +454,7 @@ def export_formula_boq_xlsx(
             if not unique or ceiling_ids[rid] > 1 or wall_ids[rid] > 1:
                 scope.append("Ambiguous room identity")
         ws_rooms.append([
-            str(fr.get("display_name") or rid),
+            say(str(fr.get("display_name") or rid)),
             str(fr.get("flooring_finish") or "unspecified"),
             area(fr.get("finished_installation_area_m2")),
             str(cr.get("ceiling_profile") or "not resolved"),
@@ -469,9 +480,9 @@ def export_formula_boq_xlsx(
         cell.fill = hdr_fill
         cell.font = hdr_font
     for pk in (purchasing_packs or {}).get("packs") or ():
-        ws_packs.append([pk["trade"], pk["product"], pk["net_qty"], pk["waste_pct"] / 100.0, pk["order_packs"], pk["pack_unit"], pk.get("status", "")])
+        ws_packs.append([pk["trade"], say(pk["product"]), pk["net_qty"], pk["waste_pct"] / 100.0, pk["order_packs"], pk["pack_unit"], pk.get("status", "")])
     for pk in (purchasing_packs or {}).get("not_ordered") or ():
-        ws_packs.append([pk["trade"], pk["product"], None, None, None, None, "Not ordered. " + pk["why"]])
+        ws_packs.append([pk["trade"], pk["product"], None, None, None, None, say("Not ordered. " + pk["why"])])
 
     # Sheet 5: Hardware & Screens
     ws_hw = wb.create_sheet("Openings & Hardware")
@@ -563,7 +574,7 @@ def compare_finish_options(
     from pb_residential_roof_exterior_costing import compute_live_trade_costing
 
     if scenarios is None:
-        scenarios = [
+        scenarios = [] if current().code != "AU" else [          # Australian prices
             {"name": "Option A — Engineered Timber Floor Upgrade (+$55/m²)", "rate_deltas": {"floor_vinyl": 55.0}},
             {"name": "Option B — Square-Set Ceiling Upgrade (+$18/lm)", "rate_deltas": {"cornice_standard": 18.0}},
             {"name": "Option C — Premium Full-Height Wet-Area Tiling (+$30/m²)", "rate_deltas": {"wall_tiling_wet": 30.0}},
@@ -573,7 +584,7 @@ def compare_finish_options(
     base_ex = float(base_costing.get("subtotal_ex_gst") or 0.0)
     base_inc = float(base_costing.get("grand_total_inc_gst") or 0.0)
     margin_pct = float(base_costing.get("margin_pct") or 0.0)
-    gst_pct = float(base_costing.get("gst_pct") or 10.0)
+    gst_pct = tax_rate(base_costing.get("gst_pct"))
 
     comparisons: list[dict[str, Any]] = []
     for sc in scenarios:
@@ -622,6 +633,7 @@ def export_accounting_connectors(
     project_meta: Optional[Mapping[str, Any]] = None,
 ) -> dict[str, Any]:
     """Export import-ready payloads for Xero, MYOB, Buildxact, and SimPRO."""
+    live_costing = costing_in_local_units(live_costing)
     meta = dict(project_meta or {})
     job_ref = str(meta.get("job_no") or meta.get("project_name") or "PR-JOB-001")
     client = str(meta.get("client_name") or "Residential Client")
@@ -635,7 +647,8 @@ def export_accounting_connectors(
             priced.append((ln, qty))
     margin_pct = float(live_costing.get("margin_pct") or 0.0)
     margin = round(float(live_costing.get("margin_amount") or 0.0), 2)
-    gst_pct = float(live_costing["gst_pct"]) if live_costing.get("gst_pct") is not None else 10.0
+    gst_pct = tax_rate(live_costing.get("gst_pct"))
+    xero_tax = {"AU": "GST on Income", "NZ": "15% GST on Income"}.get(current().code, "")       # elsewhere the accountant picks it: a wrong one misstates a return
     margin_name = f"Builder margin ({margin_pct:g}%)"
 
     # 1. Xero Sales Invoice / Quote CSV
@@ -643,9 +656,9 @@ def export_accounting_connectors(
     xw = csv.writer(xero_buf)
     xw.writerow(["*ContactName", "*InvoiceNumber", "*InvoiceDate", "*DueDate", "*Description", "*Quantity", "*UnitAmount", "*AccountCode", "*TaxType"])
     for ln, qty in priced:
-        xw.writerow([client, f"Q-{job_ref}", date_iso, date_iso, ln.get("item"), qty, ln.get("unit_rate"), "200", "GST on Income"])
+        xw.writerow([client, f"Q-{job_ref}", date_iso, date_iso, ln.get("item"), qty, ln.get("unit_rate"), "200", xero_tax])
     if margin:
-        xw.writerow([client, f"Q-{job_ref}", date_iso, date_iso, margin_name, 1, margin, "200", "GST on Income"])
+        xw.writerow([client, f"Q-{job_ref}", date_iso, date_iso, margin_name, 1, margin, "200", xero_tax])
 
     # 2. MYOB Item Sales Import CSV
     myob_buf = io.StringIO()
@@ -689,7 +702,7 @@ def export_accounting_connectors(
         "JobReference": job_ref,
         "CustomerName": client,
         "DateIssued": date_iso,
-        "Currency": "AUD",
+        "Currency": current().currency,
         "CostCentres": [{"Name": cc, "Items": items} for cc, items in sorted(simpro_centres.items())],
         "SubtotalExTax": live_costing.get("total_ex_gst", live_costing.get("subtotal_ex_gst")),
         "TotalIncTax": live_costing.get("grand_total_inc_gst"),

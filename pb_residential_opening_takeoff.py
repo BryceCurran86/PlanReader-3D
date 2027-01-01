@@ -62,10 +62,17 @@ def glass_of(o: Mapping[str, Any]) -> str:
     return "obscure" if re.search(r"\bOBS(?:CURED?)?\b|\bOPAQUE\b|\bFROSTED\b", words) else ""
 
 
+def _on_the_shared_lobby(o: Mapping[str, Any]) -> bool:
+    """Whether the opening is between the lobby flats share and a flat or a stair: indoors, but still somebody's front door."""
+    from pb_residential_planted_ground import NO_NAME_LOBBY
+
+    return NO_NAME_LOBBY in (o.get("adjacent_room_names") or ())
+
+
 def note_frames_side_by_side(openings: Sequence[dict[str, Any]], mm_per_pt: Any) -> None:
     """Put ``frames_beside`` on each outside opening that stands in one line with another, a jamb apart: a door and its sidelight, or windows joined."""
     mm = _num(mm_per_pt)
-    placed = [o for o in openings if o.get("wall_location") == "external" and (_kind(o) == "window" or _kind(o) in DOOR_KINDS - {"garage_door", "robe_slider", "cavity_slider"})
+    placed = [o for o in openings if (o.get("wall_location") == "external" or _on_the_shared_lobby(o)) and (_kind(o) == "window" or _kind(o) in DOOR_KINDS - {"garage_door", "robe_slider", "cavity_slider"})
               and len(o.get("bounds_pdf_pts") or ()) == 4]
     if not mm:
         return
@@ -107,16 +114,17 @@ def hardware(openings: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         kind, wide, high = _kind(o), _wide(o) / 1000.0, _high(o) / 1000.0
         # glass is taken as in an outside wall unless the plan is read otherwise
         outside = o.get("wall_location") == "external" or (kind == "window" or kind in GLASS_DOORS) and o.get("wall_location") != "internal"
+        front = outside or _on_the_shared_lobby(o)
         wet = any(WET_ROOM_RE.search(str(r)) for r in o.get("adjacent_room_names") or ())
         if kind in ("door", "hinged_door"):
             leaves = 2 if _wide(o) > WIDEST_SINGLE_LEAF_MM and (o.get("schedule") or {}).get("opens") != "pivot" else 1
             n["lift_off_hinges" if wet else "butt_hinges"] += HINGES_TO_A_LEAF * leaves
-            n["entrance_sets" if outside else "privacy_sets" if wet else "passage_sets"] += 1
+            n["entrance_sets" if front else "privacy_sets" if wet else "passage_sets"] += 1
             n["door_stops"] += leaves
         elif kind == "cavity_slider":
             n["cavity_kits"] += 1
             n["privacy_sets" if wet else "passage_sets"] += 1
-        if outside and (kind in ("door", "hinged_door") or kind in GLASS_DOORS):
+        if front and (kind in ("door", "hinged_door") or kind in GLASS_DOORS):
             n["door_seals"] += 1
         if kind == "window":
             n["opening_windows"] += (o.get("schedule") or {}).get("opens") != "fixed" and "fixed" not in str(o.get("glazing_type") or "")

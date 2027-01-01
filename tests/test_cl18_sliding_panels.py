@@ -52,6 +52,13 @@ def test_a_door_and_a_window_named_side_by_side_are_not_one_slider():
     assert names(TWO, word("D03", 108, 110), word("W06", 130, 118)) == ([("sliding_door", 1470.0, 2)], 0)      # the window's name belongs to the next wall
 
 
+def test_a_size_as_wide_as_the_panels_names_them_a_door_only_when_as_high_as_one():
+    assert names(THREE, word("A24-213", 130, 110)) == ([("stacker", 2100.0, 3)], 0)
+    assert names(TWO, word("SD21-148", 120, 110)) == ([("sliding_door", 1470.0, 2)], 0)
+    assert names(TWO, word("A12-148", 120, 110)) == ([("window", 1470.0, 2)], 0)
+    assert names(THREE, word("A24-361", 130, 110)) == ([], 1)                 # another opening's size
+
+
 def test_one_panel_or_panels_that_do_not_pass_or_reach_the_jambs_are_nothing():
     robe = word("ROBE", 120, 92)
     assert names([*panel(100, 121, 100.4, 101.3), *jamb(100), *jamb(121)], robe) == ([], 0)

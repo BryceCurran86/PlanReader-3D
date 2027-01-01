@@ -7,6 +7,8 @@ from unittest.mock import patch
 import fitz
 import pytest
 
+import pb_live_floor_plan_level_identity  # noqa: F401  loaded before anything is patched, or it keeps the stand-in for later tests
+
 from pb_drawing_evidence_binding import DrawingViewType
 from pb_hosted_opening_geometry import HostedOpeningEvidence, HostedOpeningSpan
 from pb_hosted_opening_instance_adapter import (

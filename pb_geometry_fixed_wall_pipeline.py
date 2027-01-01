@@ -279,6 +279,29 @@ def _one_plan_at_a_time(source,report,*,progress=lambda stage:None):
     return report
 
 
+def _run_in_millimetres(source,*,expected_source_sha256=None,progress=lambda stage:None):
+    """Sheets drawn in feet and inches are read from a temporary copy with the same sizes written in millimetres."""
+    from contextlib import nullcontext
+    from pb_imperial_sheets import country_of_the_plans, set_drawn_in_feet, sheets_in_millimetres
+    from pb_sheet_orientation import with_original_digest
+    from tempfile import TemporaryDirectory
+    payload=Path(source).read_bytes(); digest=sha256(payload).hexdigest()
+    metric,changed=sheets_in_millimetres(payload,country_of_the_plans())
+    in_feet=any(c['sizes_written_in_mm'] for c in changed.values())
+    if not changed: return _run_with_the_plan_on_its_own(source,expected_source_sha256=expected_source_sha256,progress=progress)
+    if expected_source_sha256 is not None and expected_source_sha256!=digest: raise ValueError('registered_source_digest_mismatch')
+    progress(f'Write the feet and inches on {len(changed)} sheet(s) in millimetres' if in_feet else f'Put the room names on {len(changed)} sheet(s) in known words')
+    with TemporaryDirectory(prefix='feet-in-millimetres-') as folder:
+        copy=Path(folder)/'millimetres.pdf'; copy.write_bytes(metric)
+        with set_drawn_in_feet() if in_feet else nullcontext(): report=_run_with_the_plan_on_its_own(copy,progress=progress)
+    copy_digest=sha256(metric).hexdigest(); report=with_original_digest(report,copy_digest,digest)
+    names={known:said for n in sorted(changed) for known,said in changed[n].get('room_names',{}).items()}
+    if names: report['room_names_on_plan']=names
+    if in_feet: report['drawn_in_feet']={'basis':'printed_feet_and_inches_written_in_millimetres','metric_copy_sha256':copy_digest,
+                             'sheets':[{'page_index':n,'sizes_written_in_mm':changed[n]['sizes_written_in_mm']} for n in sorted(changed)]}
+    return report
+
+
 def _run_with_the_plan_on_its_own(source,*,expected_source_sha256=None,progress=lambda stage:None):
     """CL02: where a plan shares its sheet with another drawing, trace it from a copy without that drawing."""
     from pb_sheet_drawing_isolation import find_other_drawings, isolated_pdf, isolation_record
@@ -310,11 +333,11 @@ def _run_with_scans_as_lines(source,*,expected_source_sha256=None,progress=lambd
         return shared_reader()
     try: redrawn,drawn=scans_redrawn(payload,_reader,progress=progress)
     except (ImportError,RuntimeError,ValueError,OSError): redrawn,drawn=payload,{}   # the sheets that are not scans are read either way
-    if not drawn: return _run_with_the_plan_on_its_own(source,expected_source_sha256=expected_source_sha256,progress=progress)
+    if not drawn: return _run_in_millimetres(source,expected_source_sha256=expected_source_sha256,progress=progress)
     if expected_source_sha256 is not None and expected_source_sha256!=digest: raise ValueError('registered_source_digest_mismatch')
     with TemporaryDirectory(prefix='scans-as-lines-') as folder:
         copy=Path(folder)/'redrawn.pdf'; copy.write_bytes(redrawn)
-        with pages_from_scans(drawn): report=_run_with_the_plan_on_its_own(copy,progress=progress)
+        with pages_from_scans(drawn): report=_run_in_millimetres(copy,progress=progress)
     copy_digest=sha256(redrawn).hexdigest(); report=with_original_digest(report,copy_digest,digest)
     report['scans_redrawn']={'basis':'ink_of_the_picture_redrawn_as_lines','redrawn_copy_sha256':copy_digest,
                              'sheets':[{'page_index':n,**drawn[n]} for n in sorted(drawn)]}
@@ -366,9 +389,14 @@ def storeys_of_the_set(reports,page_titles,payload):
     """Which storey each floor plan is and what stands on it, dwelling by dwelling where the set draws several."""
     storeys={}
     try:
-        from pb_residential_storey_footprints import (may_be_storeys_of_one_building, other_versions, plans_by_home, sheet_home, sheet_title_lines,
+        from pb_residential_storey_footprints import (may_be_storeys_of_one_building, other_versions, outbuilding_name, outbuildings, plans_by_home, sheet_home, sheet_title_lines,
                                                       stacked_storeys, storeys_by_their_outer_walls)
         plans=[r for r in reports if r.get('status')=='CANDIDATE' and r.get('regions')]
+        # a shed or pool house has its own roof and slab and stands on nothing of the house
+        apart=outbuildings({int(r['page_index']):page_titles.get(int(r['page_index'])) for r in plans})
+        for r in plans:
+            if int(r['page_index']) in apart: r['separate_building']=outbuilding_name(page_titles[int(r['page_index'])])
+        plans=[r for r in plans if int(r['page_index']) not in apart]
         # each dwelling of the set stands on its own, and so does another version of the same house
         groups=[[int(r['page_index']) for r in plans]]
         if len(plans)>1:
@@ -403,11 +431,12 @@ def storeys_of_the_set(reports,page_titles,payload):
                     for i in (lower,upper):
                         if i not in seen: seen[i]=sheet_lines(title_doc[i])
                     return seen[lower],seen[upper],seen['frame']
-                from pb_residential_storey_footprints import level_lines, lifts_named, numbered_treads, title_place
+                from pb_residential_storey_footprints import level_lines, lifts_named, names_a_floor_under_level_one, numbered_treads, title_place
                 def _lifts_on(i): return lifts_named(title_doc[i])
                 by_walls=storeys_by_their_outer_walls(here,dict(zip(unproven,storey_titles)),drawn_twice=tuple(twice),lines_on=_lines_on,lifts_on=_lifts_on,
                                                      title_on=lambda i:title_place(title_doc[i]),layout_known=layout_known,
-                                                     level_lines_on=lambda i:level_lines(title_doc[i]),numbers_on=lambda i:numbered_treads(title_doc[i]))
+                                                     level_lines_on=lambda i:level_lines(title_doc[i]),numbers_on=lambda i:numbered_treads(title_doc[i]),
+                                                     level_one_is_the_ground=lambda:not names_a_floor_under_level_one([p.get_text() for p in title_doc]))
             if may_be_storeys_of_one_building(storey_titles):
                 for i in unproven: storeys[i]['may_count_twice']=True
             storeys.update(by_walls)
@@ -530,7 +559,7 @@ def _run_upright_geometry(pdf_path, *, expected_source_sha256=None, progress=lam
             try: shared_ocr=begun.result()
             except Exception: pass  # asked for again where it is needed
         return shared_ocr
-    def _outlined_review(page_index,stages):
+    def _outlined_review(page_index,stages,beside_other_views=False):
         nonlocal shared_ocr
         from pb_residential_ingestion_suite import trace_outlined_vector_floor_plan
         _reader_awake()
@@ -541,7 +570,7 @@ def _run_upright_geometry(pdf_path, *, expected_source_sha256=None, progress=lam
             except Exception:
                 shared_ocr=None
         _read_sheets_ahead(page_index)
-        traced=trace_outlined_vector_floor_plan(source,page_index,ocr_engine=shared_ocr)
+        traced=trace_outlined_vector_floor_plan(source,page_index,ocr_engine=shared_ocr,**({'beside_other_views':True} if beside_other_views else {}))
         stages.require_identity(traced)
         if traced.get('status')!='CANDIDATE' or not traced.get('mm_per_pt'):
             raise ValueError(traced.get('reason') or 'outlined_vector_cad_unavailable')
@@ -575,7 +604,12 @@ def _run_upright_geometry(pdf_path, *, expected_source_sha256=None, progress=lam
         stages=_PageStageOrder(digest,d.page_index,route,progress)
         # A bound floor plan accompanied only by its legend is not a second
         # physical drawing. All real mixed drawing types remain blocked.
-        if not structural_plan_with_legend_only(d):
+        # A plan drawn with its own elevations is read by itself where its part of the sheet can be told from theirs.
+        beside_views=not structural_plan_with_legend_only(d)
+        if beside_views and route=='native_vector':                  # only the review reader can part them
+            route=routes[d.page_index]='outlined_vector_cad'
+            stages=_PageStageOrder(digest,d.page_index,route,progress)
+        if beside_views and route!='outlined_vector_cad':
             reason='mixed_sheet_requires_isolation'
             reports.append(dict(page_index=d.page_index,status='ABSTAINED',reason=reason,
                                 stage_order=[],pipeline_receipt=stages.receipt(accepted=False,reason=reason)))
@@ -603,7 +637,7 @@ def _run_upright_geometry(pdf_path, *, expected_source_sha256=None, progress=lam
                 stages.require_candidate(result)
                 dimension_stage=trace.get("dimension_reference_stage")
             elif route=='outlined_vector_cad':
-                result,dimension_stage=_outlined_review(d.page_index,stages)
+                result,dimension_stage=_outlined_review(d.page_index,stages,beside_views)
             else:
                 dimension_review=None
                 if route=='native_vector': _wake_the_reader(d.page_index)
@@ -749,7 +783,7 @@ def _run_upright_geometry(pdf_path, *, expected_source_sha256=None, progress=lam
         pass
     try:
         from pb_residential_ingestion_suite import align_multistorey_levels
-        out_report['multistorey_alignment']=align_multistorey_levels([r for r in reports if not r.get('already_drawn_on')])
+        out_report['multistorey_alignment']=align_multistorey_levels([r for r in reports if not r.get('already_drawn_on') and not r.get('separate_building')])
     except Exception:
         pass
     return out_report

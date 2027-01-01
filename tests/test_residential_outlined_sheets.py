@@ -24,7 +24,7 @@ def test_a_sheet_titled_by_its_storey_alone_is_that_storeys_plan(monkeypatch, ti
     assert _read(monkeypatch, [title]) == [scope.FLOOR_PLAN]
 
 
-@pytest.mark.parametrize("title", ["Upper Floor Electrical", "Upper Floor Finishes", "Cover Sheet", "Upper", "Level 1", "Floor", "Floor Levels", "Shed Plan"])
+@pytest.mark.parametrize("title", ["Upper Floor Electrical", "Upper Floor Finishes", "Cover Sheet", "Upper", "Level 1", "Floor", "Floor Levels", "Shed Slab Plan", "Shed Roof Plan"])
 def test_any_other_word_in_the_title_leaves_the_sheet_unproven(monkeypatch, title):
     assert scope.FLOOR_PLAN not in _read(monkeypatch, [title])
 

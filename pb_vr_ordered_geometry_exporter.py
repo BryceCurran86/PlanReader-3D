@@ -2324,6 +2324,28 @@ def _wall_point(walls: Sequence[Mapping[str, Any]], x: float, z: float, height_m
     return best[1] if best else None
 
 
+def source_wall_height_mm(page_result: Mapping[str, Any]) -> float | None:
+    """The wall height read for this plan or typed in for it. Without one its walls cannot stand in 3D."""
+    he = (page_result.get("residential_review") or {}).get("heights_evidence") or {}
+    high = he.get("ceiling_height_mm") or he.get("plate_height_mm") or page_result.get("authenticated_ceiling_height_mm")     # or printed in the rooms
+    return float(high) if isinstance(high, (int, float)) and high > 0 else None
+
+
+# Owner's rule, 1 January 2027: a plan that prints no wall height stands in 3D at this one, marked as assumed. The take-off never measures with it.
+ASSUMED_3D_WALL_HEIGHT_MM = 2400.0
+ASSUMED_3D_WALL_HEIGHT = "assumed_standard_wall_height"
+WALL_AREA_RATE_KEYS = ("external_facade_cladding", "internal_walls_dry_plasterboard", "insulation_wall_batts")
+
+
+def assumed_wall_height_message(pages: Sequence[Mapping[str, Any]]) -> str:
+    """Which of these plans stand in 3D at the assumed wall height, and how to put in the real one. Empty when none."""
+    bare = [int(p.get("page_index", 0)) + 1 for p in pages if source_wall_height_mm(p) is None]
+    if not bare:
+        return ""
+    return (f"No wall height was found for PDF page{'s' if len(bare) > 1 else ''} {', '.join(map(str, bare))}, so the 3D walls there are an assumed {ASSUMED_3D_WALL_HEIGHT_MM:,.0f} mm high. "
+            "The take-off does not use this height. If the walls are another height, enter it on the review screen, press \"Use these wall heights\", then publish.")
+
+
 def build_vr_editable_design_from_ordered_geometry(
     page_result: Mapping[str, Any],
     manifest: Mapping[str, Any],
@@ -2334,31 +2356,28 @@ def build_vr_editable_design_from_ordered_geometry(
     """Emit a schema-valid ``planreader-local-vr-review`` (v1) full 3D house for vr-editor (AG18, AG19, T67-T71).
 
     Never silently fabricates unsupported wall heights or roof pitches (AG19):
-    - Uses authenticated ceiling/plate height (or explicit user_confirmed_wall_height_mm).
+    - Uses authenticated ceiling/plate height (or explicit user_confirmed_wall_height_mm), else the owner's 2,400 mm, named as assumed.
     - Sets shell roof mode to 'off' if neither pitch nor flat-roof evidence exists.
     - Auto-places authenticated bathroom/kitchen/laundry fixtures & ceiling downlights strictly inside rooms.
     """
     ev = page_result.get("residential_review") or {}
     he = ev.get("heights_evidence") or {}
-    src_wall_h_mm = he.get("ceiling_height_mm") or he.get("plate_height_mm") or page_result.get("authenticated_ceiling_height_mm")     # or printed in the rooms
-    if isinstance(src_wall_h_mm, (int, float)) and src_wall_h_mm > 0:
-        wall_h_mm = float(src_wall_h_mm)
+    if (src_wall_h_mm := source_wall_height_mm(page_result)) is not None:
+        wall_h_mm = src_wall_h_mm
         height_authority = "authenticated_source_height"
     elif isinstance(user_confirmed_wall_height_mm, (int, float)) and 1800.0 <= float(user_confirmed_wall_height_mm) <= 6000.0:
         wall_h_mm = float(user_confirmed_wall_height_mm)
         height_authority = "user_confirmed_nominal_height"
     else:
-        wall_h_mm = None
-        height_authority = "unresolved_no_fabricated_height"
+        wall_h_mm = ASSUMED_3D_WALL_HEIGHT_MM
+        height_authority = ASSUMED_3D_WALL_HEIGHT
 
-    wall_h_m = round(max(1.8, min(6.0, wall_h_mm / 1000.0)), 4) if wall_h_mm is not None else None
+    wall_h_m = round(max(1.8, min(6.0, wall_h_mm / 1000.0)), 4)
     head_h_mm = he.get("joinery_head_height_mm") or he.get("door_head_height_mm")
-    if isinstance(head_h_mm, (int, float)) and 1800.0 <= float(head_h_mm) <= (wall_h_mm or 2400.0) - 50.0:
+    if isinstance(head_h_mm, (int, float)) and 1800.0 <= float(head_h_mm) <= wall_h_mm - 50.0:
         default_door_h_m = round(float(head_h_mm) / 1000.0, 4)
-    elif wall_h_m is not None:
-        default_door_h_m = round(min(2.04, max(1.80, wall_h_m - 0.20)), 4)
     else:
-        default_door_h_m = 2.04
+        default_door_h_m = round(min(2.04, max(1.80, wall_h_m - 0.20)), 4)
 
     roof_ext = ev.get("roof_and_exterior") or {}
     roof_info = roof_ext.get("roof_and_drainage") or roof_ext.get("roof") or {}
@@ -2393,31 +2412,6 @@ def build_vr_editable_design_from_ordered_geometry(
         ],
         separators=(",", ":"),
     )
-
-    if wall_h_m is None:
-        # AG19: Fail closed rather than fabricating a default 2400 mm height
-        return {
-            "format": "planreader-local-vr-review",
-            "schema": 1,
-            "previewOnly": True,
-            "commercialPublicationAllowed": False,
-            "source": scope,
-            "sourceKey": source_key,
-            "geometry": {"walls": [], "ceilings": [], "designStoreys": [], "floorFinishRegions": []},
-            "services": [],
-            "slabs": [],
-            "shell": {"roof": "off", "pitchDeg": 15.0, "slabMm": 100, "slabEnabled": False},
-            "history": [],
-            "future": [],
-            "catalogue": {"items": [], "history": [], "future": []},
-            "orderedGeometrySummary": {
-                "heightAuthority": height_authority,
-                "exteriorWalls": 0, "internalWalls": 0, "doors": 0, "windows": 0, "passages": 0,
-                "unhostedOpenings": 0, "unverifiedOpeningDimensions": 0, "roomCeilings": 0, "rakedCeilings": 0, "roomFloorFinishes": 0,
-                "placedFixtures": 0, "placedDownlights": 0, "roofMode": "off", "roofPitchDeg": None,
-                "doorsCoveredOver": 0,
-            },
-        }
 
     room_entries, env, scale_m, ox, oy = _extract_rooms_and_origin(page_result)
     if env is not None and ext_thick / 2000.0 > OUTER_WALL_INSET_M and _traced_outer_wall_m(page_result, room_entries, scale_m) is not None:
@@ -2562,6 +2556,8 @@ def build_vr_editable_design_from_ordered_geometry(
     open_plan_finish = max(living, key=lambda e: e["poly_m"].area)["floor_finish"] if living else None
     from shapely.affinity import translate
 
+    own_ceiling_m = {str(r.get("region_id")): float(r["wall_height_m"]) for r in (((ev.get("unified_nine_trade_takeoff") or {}).get("measurements") or {}).get("wall_measurements") or {}).get("rooms") or ()
+                     if r.get("wall_height_basis") == "printed_in_the_room" and r.get("wall_height_m")}
     lined = _without_drawn_line_slits([e["poly_m"] for e in room_entries], CEILING_SLIT_M)     # a ceiling runs over a short nib wall
     lined, cupboards = _ceilings_up_to_the_walls([translate(p, -ox, -oy) for p in lined], draft_walls, ext_ring or ())
     lined = [translate(p, ox, oy) for p in (*lined, *cupboards)]
@@ -2593,7 +2589,7 @@ def build_vr_editable_design_from_ordered_geometry(
             "levelId": "level-1",
             "start": [round(x0, 3), round(z0, 3)],
             "end": [round(x1, 3), round(z1, 3)],
-            "heightM": wall_h_m,
+            "heightM": round(min(wall_h_m, own_ceiling_m.get(str(entry.get("region_id")), wall_h_m)), 4),
             "polygon": [[p[0], p[1]] for p in ring],
         }
         if entry.get("floor_finish"):
@@ -3074,13 +3070,14 @@ def recalculate_takeoff_from_vr_draft(
     away in the model, so an unedited model costs exactly what the take-off does.
     """
     from decimal import Decimal, ROUND_HALF_UP
+    from pb_region import current, starting_rate, tax_rate
     from pb_residential_roof_exterior_costing import DEFAULT_EDITABLE_TRADE_RATES_AUD
 
     live_qty_updates, metrics = _quantities_of_a_vr_draft(edited_vr_draft)
     published = _quantities_of_a_vr_draft(published_vr_draft)[0] if published_vr_draft else None
     overrides = dict(rate_overrides or {})
     m_pct = float(margin_pct if margin_pct is not None else base_live_costing.get("margin_pct") or 0.0)
-    g_pct = float(gst_pct if gst_pct is not None else base_live_costing.get("gst_pct") or 10.0)
+    g_pct = tax_rate(gst_pct if gst_pct is not None else base_live_costing.get("gst_pct"))
 
     def _m(d: Decimal) -> Decimal:
         return d.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
@@ -3089,6 +3086,7 @@ def recalculate_takeoff_from_vr_draft(
     sub_dec = Decimal("0.00")
     existing_lines = list(base_live_costing.get("lines") or ())
     seen_keys: set[str] = set()
+    on_assumed_walls = False
     if existing_lines:
         for ln in existing_lines:
             rk = str(ln.get("rate_key") or "")
@@ -3100,24 +3098,27 @@ def recalculate_takeoff_from_vr_draft(
                 qty = max(0.0, measured + live_qty_updates.get(rk, 0.0) - published.get(rk, 0.0))
             if qty <= 0:
                 continue
-            rate = float(overrides.get(rk, ln.get("unit_rate") or (DEFAULT_EDITABLE_TRADE_RATES_AUD.get(rk) or {}).get("rate") or 0.0))
+            rate = float(overrides.get(rk, ln.get("unit_rate") or starting_rate(DEFAULT_EDITABLE_TRADE_RATES_AUD.get(rk) or {})))
             lt = _m(Decimal(str(round(qty, 4))) * Decimal(str(round(rate, 2))))
             sub_dec += lt
             new_lines.append({**dict(ln), "trade": str(ln.get("trade") or ln.get("item") or rk), "quantity": round(qty, 3), "unit_rate": round(rate, 2), "line_total": float(lt)})
     else:
-        # Generic AU residential ratebook fallback: build full live trade estimate directly from VR geometry
+        # Generic AU residential ratebook fallback: build full live trade estimate directly from VR geometry.
+        # With no take-off costing to go by, the walls are priced as they stand, so a height nobody printed is named on their lines.
+        on_assumed_walls = any((d.get("orderedGeometrySummary") or {}).get("heightAuthority") == ASSUMED_3D_WALL_HEIGHT for d in (published_vr_draft or {}, edited_vr_draft)) and any(
+            abs(float(w.get("heightM") or 0.0) * 1000.0 - ASSUMED_3D_WALL_HEIGHT_MM) < 1.0 for w in (edited_vr_draft.get("geometry") or {}).get("walls") or ())
         for rk, qty in live_qty_updates.items():
             if qty <= 0:
                 continue
             spec = DEFAULT_EDITABLE_TRADE_RATES_AUD.get(rk) or {}
-            rate = float(overrides.get(rk, spec.get("rate") or 0.0))
-            if rate <= 0:
+            rate = float(overrides.get(rk, starting_rate(spec)))
+            if rate <= 0 and current().code == "AU":
                 continue
             lt = _m(Decimal(str(round(qty, 4))) * Decimal(str(round(rate, 2))))
             sub_dec += lt
             new_lines.append({
                 "rate_key": rk,
-                "trade": str(spec.get("label") or rk),
+                "trade": str(spec.get("label") or rk) + (f" (walls assumed {ASSUMED_3D_WALL_HEIGHT_MM:,.0f} mm high)" if on_assumed_walls and rk in WALL_AREA_RATE_KEYS else ""),
                 "unit": str(spec.get("unit") or "m²"),
                 "quantity": round(qty, 3),
                 "unit_rate": round(rate, 2),
@@ -3136,6 +3137,7 @@ def recalculate_takeoff_from_vr_draft(
         "schema_version": VR_ORDERED_EXPORTER_SCHEMA_VERSION,
         "recalculated_from_vr_draft": True,
         "geometry_metrics": metrics,
+        "priced_on_assumed_wall_height_mm": ASSUMED_3D_WALL_HEIGHT_MM if on_assumed_walls else None,
         "subtotal_ex_gst": float(sub_dec),
         "margin_amount": float(margin_amt),
         "gst_amount": float(gst_amt),
@@ -3181,6 +3183,7 @@ def build_multistorey_vr_design_from_ordered_geometry(
     import hashlib as _hl
 
     candidates = [p for p in (report.get("pages") or ()) if p.get("status") == "CANDIDATE" and not p.get("already_drawn_on")]
+    candidates = [p for p in candidates if not p.get("separate_building")] or candidates       # a shed is not a storey of the house
     if not candidates:
         raise ValueError("no_candidate_pages_for_multistorey_vr")
     if all(p.get("storey_standing") for p in candidates):
@@ -3314,6 +3317,8 @@ def build_multistorey_vr_design_from_ordered_geometry(
         summary.update(roofMode="off", roofAuthority="unresolved_no_fabricated_roof")
     for key in ("exteriorWalls", "internalWalls", "doors", "windows", "passages", "roomCeilings", "placedFixtures", "placedDownlights", "placedWallServices", "servicesNotPlaced"):
         summary[key] = sum(int(subs[k]["orderedGeometrySummary"].get(key) or 0) for k in [0, *(k for k, _n in copies[:len(design_storeys)])])
+    if any(subs[k]["orderedGeometrySummary"]["heightAuthority"] == ASSUMED_3D_WALL_HEIGHT for k in [0, *(k for k, _n in copies[:len(design_storeys)])]):
+        summary["heightAuthority"] = ASSUMED_3D_WALL_HEIGHT
     summary["storeyCount"] = 1 + len(design_storeys)
     summary["storeysLinedUpBy"] = lined_up_by
     summary["pagesNotShown"] = sorted(set(left_out))
@@ -3351,6 +3356,7 @@ def takeoff_reference(pages: Sequence[Mapping[str, Any]], design: Optional[Mappi
         openings = {str(o["opening_id"]): [str(o.get("opening_category") or "").replace("_", " "), o.get("takeoff_width_mm"), o.get("opening_height_mm"), [str(n) for n in o.get("adjacent_room_names") or ()]]
                     for o in takeoff.get("openings") or () if o.get("opening_id")}
         storeys += [{"page": int(page.get("page_index", 0)) + 1, "rooms": rooms, "openings": openings,
-                     "lines": {str(r["key"]): [str(r["item"]), r.get("quantity"), str(r.get("unit") or ""), str(r.get("status") or "")] for r in rows}}] * _levels_drawn_here(page)
+                     "lines": {str(r["key"]): [str(r["item"]), r.get("quantity"), str(r.get("unit") or ""), str(r.get("status") or "")] for r in rows},
+                     **({"assumedWallHeightMm": ASSUMED_3D_WALL_HEIGHT_MM} if source_wall_height_mm(page) is None else {})}] * _levels_drawn_here(page)
     shown = 1 + len(((design or {}).get("geometry") or {}).get("designStoreys") or ()) if design is not None else len(storeys)
     return {"storeys": storeys[:shown]}

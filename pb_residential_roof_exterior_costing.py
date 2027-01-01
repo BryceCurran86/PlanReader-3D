@@ -18,6 +18,7 @@ from typing import Any, Iterable, Mapping, Optional, Sequence
 import fitz
 from shapely.geometry import Polygon, box
 from shapely.ops import unary_union
+from pb_region import costing_in_local_units, current, say, starting_rate, tax_rate
 from pb_residential_sheet_keys import in_a_key
 from pb_shared_native_vector_inventory import page_text
 from pb_page_lettering import page_lettering
@@ -28,7 +29,9 @@ _CENT = Decimal("0.01")
 _HUNDRED = Decimal("100")
 
 _ROOF_PITCH_RE = re.compile(
-    r"(?:ROOF\s+SHEETING\s*@?\s*|PITCH\s*[:=@]?\s*|@\s*)(\d{1,2}(?:\.\d+)?)\s*(?:°|DEG(?:REES?)?)(?:\s*PITCH)?",
+    r"(?:ROOF\s+SHEETING\s*@?\s*|PITCH\s*[:=@]?\s*|@\s*)(\d{1,2}(?:\.\d+)?)\s*(?:[°º]|DEG(?:REES?)?)(?:\s*PITCH)?"
+    # "Roof @ 3o Pitch", "30° initial pitch": the degree sign may be typed as a letter o, but only where the word follows
+    r"|(?<![\d.])(\d{1,2}(?:\.\d+)?)\s*(?:[°ºo]|DEG(?:REES?)?)\s*(?:INITIAL\s+|ROOF\s+)?PITCH",
     re.IGNORECASE,
 )
 _ROOF_MATERIAL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -620,7 +623,7 @@ def extract_and_measure_roof_exterior_envelope(
             ocr_lines = [line for line in ocr_lines if line]
             for text in [flat_txt, *ocr_lines]:
                 for m in _ROOF_PITCH_RE.finditer(text):
-                    val = round(float(m.group(1)), 1)
+                    val = round(float(m.group(1) or m.group(2)), 1)
                     if 1.0 <= val <= 55.0:
                         pitches_found[val] += 1
             for name, pat in _ROOF_MATERIAL_PATTERNS:
@@ -1126,8 +1129,8 @@ def compute_live_trade_costing(
     rate_overrides: Optional[Mapping[str, float]] = None,
     lms_splits: Optional[Mapping[str, Mapping[str, Any]]] = None,
     margin_pct: float = 0.0,
-    gst_pct: float = 10.0,
-    currency: str = "AUD",
+    gst_pct: Optional[float] = None,
+    currency: Optional[str] = None,
 ) -> dict[str, Any]:
     """Compute exact-cent, zero-double-billing live trade costing over the unified takeoff (AG02 + T59)."""
     overrides = {str(k): float(v) for k, v in (rate_overrides or {}).items() if isinstance(v, (int, float)) and v >= 0}
@@ -1230,7 +1233,7 @@ def compute_live_trade_costing(
         waste_pct = max(0.0, float(lms.get("waste_pct") or 0.0))
         markup_pct = max(0.0, float(lms.get("markup_pct") or 0.0))
         eff_qty = float(qty) * (1.0 + waste_pct / 100.0)
-        rate_val = overrides.get(key, float(meta["rate"]))
+        rate_val = overrides.get(key, starting_rate(meta))
         eff_rate_val = rate_val * (1.0 + markup_pct / 100.0)
         # Price the printed (3 dp) quantity so quantity x unit rate = line total to the cent.
         qty_dec = Decimal(str(round(eff_qty, 3)))
@@ -1264,7 +1267,7 @@ def compute_live_trade_costing(
             "markup_pct": round(markup_pct, 2),
             "unit_rate": float(rate_dec),
             "line_total": float(line_total),
-            "rate_source": "owner_override" if key in overrides else meta["source"],
+            "rate_source": "owner_override" if key in overrides else meta["source"] if rate_val else "No rate entered yet",
         })
 
     apply_costing_review_holds({"lines": lines}, nine_trade_takeoff)
@@ -1290,7 +1293,7 @@ def compute_live_trade_costing(
     sum_check = sum((Decimal(str(ln["line_total"])) for ln in lines), Decimal("0.00")) == subtotal_dec
 
     margin_dec = Decimal(str(max(0.0, float(margin_pct))))
-    gst_dec = Decimal(str(max(0.0, float(gst_pct))))
+    gst_dec = Decimal(str(max(0.0, tax_rate(gst_pct))))
     margin_amt = _money(subtotal_dec * (margin_dec / _HUNDRED))
     pre_gst = subtotal_dec + margin_amt
     gst_amt = _money(pre_gst * (gst_dec / _HUNDRED))
@@ -1298,7 +1301,7 @@ def compute_live_trade_costing(
 
     return {
         "schema_version": ROOF_EXTERIOR_COSTING_SCHEMA_VERSION,
-        "currency": currency,
+        "currency": currency or current().currency,
         "double_billing_prevented": bool(wall_sum_ok and junc_sum_ok and sum_check and len(seen_rate_keys) == len(lines)),
         "anti_double_billing_audit": {
             "unique_rate_keys": len(seen_rate_keys) == len(lines),
@@ -1327,12 +1330,13 @@ def export_priced_boq_csv(live_costing: Mapping[str, Any]) -> str:
     """Export the live priced trade costing schedule to clean CSV."""
     buf = io.StringIO()
     writer = csv.writer(buf)
+    live_costing = costing_in_local_units(live_costing)
     curr = live_costing.get("currency", "AUD")
     writer.writerow(["Rate Key", "Trade Item", "Quantity", "Unit", f"Unit Rate ({curr})", f"Total ({curr})", "Rate Source", "Authorised", "Check first"])
     for ln in live_costing.get("lines") or ():
         writer.writerow([
             ln["rate_key"],
-            ln["item"],
+            say(ln["item"]),
             # The priced quantity (after waste), so Quantity x Unit Rate = Total.
             ln.get("effective_quantity", ln["quantity"]),
             ln["unit"],
@@ -1340,11 +1344,11 @@ def export_priced_boq_csv(live_costing: Mapping[str, Any]) -> str:
             f"{ln['line_total']:.2f}",
             ln["rate_source"],
             "NO (Review Only)",
-            ln.get("check_first", ""),
+            say(ln.get("check_first", "")),
         ])
-    writer.writerow(["", "Subtotal (Ex GST)", "", "", "", f"{live_costing.get('subtotal_ex_gst', 0.0):.2f}", "", "", ""])
+    writer.writerow(["", say("Subtotal (Ex GST)"), "", "", "", f"{live_costing.get('subtotal_ex_gst', 0.0):.2f}", "", "", ""])
     if live_costing.get("margin_pct"):
         writer.writerow(["", f"Margin ({live_costing['margin_pct']}%)", "", "", "", f"{live_costing.get('margin_amount', 0.0):.2f}", "", "", ""])
-    writer.writerow(["", f"GST ({live_costing.get('gst_pct', 10.0)}%)", "", "", "", f"{live_costing.get('gst_amount', 0.0):.2f}", "", "", ""])
-    writer.writerow(["", f"Grand Total (Inc GST, {curr})", "", "", "", f"{live_costing.get('grand_total_inc_gst', 0.0):.2f}", "", "NO (Review Only)", ""])
+    writer.writerow(["", say(f"GST ({live_costing.get('gst_pct', 10.0)}%)"), "", "", "", f"{live_costing.get('gst_amount', 0.0):.2f}", "", "", ""])
+    writer.writerow(["", say(f"Grand Total (Inc GST, {curr})"), "", "", "", f"{live_costing.get('grand_total_inc_gst', 0.0):.2f}", "", "NO (Review Only)", ""])
     return buf.getvalue()
