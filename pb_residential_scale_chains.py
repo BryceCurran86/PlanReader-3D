@@ -115,6 +115,9 @@ def _broken_for_its_number(lines: Sequence[tuple[float, float, float]], along: t
 def dimension_intervals(tokens: Iterable[tuple[str, tuple[float, float, float, float]]],
                         drawings: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """Each printed number with the one drawn interval it is centred on."""
+    from pb_imperial_sheets import reading_feet
+
+    in_feet = reading_feet()
     segments = _axis_segments(drawings)
     lines = {axis: _joined(segments[axis]) for axis in segments}
     found = []
@@ -130,7 +133,7 @@ def dimension_intervals(tokens: Iterable[tuple[str, tuple[float, float, float, f
         near = sorted((abs(line[0] - level), line) for line in lines[axis]
                       if abs(line[0] - level) <= 1.6 * height and line[1] < centre < line[2] and line[2] - line[1] >= MIN_LINE_PT)
         rows = [(line, axis, centre) for _gap, line in near[:3]]
-        if not rows:
+        if not rows and in_feet:
             boxes = {"h": ((x0, x1), (y0, y1)), "v": ((y0, y1), (x0, x1))}
             rows = [(line, way, middle) for way in (axis, "v" if axis == "h" else "h")
                     for _gap, line, middle in _broken_for_its_number(lines[way], *boxes[way], height)[:3]]
@@ -282,7 +285,9 @@ def scale_from_chains(tokens: Iterable[tuple[str, tuple[float, float, float, flo
     when they come out at one of the scales drawn in feet (1/4" to the foot is 1:48): a small house has no more.
     """
     intervals = _distinct(dimension_intervals(tokens, drawings))
-    if len(intervals) < MIN_INTERVALS_AT_A_FEET_SCALE:
+    from pb_imperial_sheets import reading_feet
+
+    if len(intervals) < (MIN_INTERVALS_AT_A_FEET_SCALE if reading_feet() else MIN_INTERVALS_TO_SET_SCALE):
         return None
 
     groups = _largest_agreement_groups(intervals, minimum_sample_mm=1500.0)
@@ -291,7 +296,7 @@ def scale_from_chains(tokens: Iterable[tuple[str, tuple[float, float, float, flo
     best = groups[0]
     levels = {axis: {round(i["level_pt"]) for i in best if i["axis"] == axis} for axis in ("h", "v")}
     mm_per_pt = math.fsum(i["value_mm"] for i in best) / math.fsum(i["drawn_pt"] for i in best)
-    in_feet = any(abs(mm_per_pt / (25.4 / 72.0 * ratio) - 1.0) <= FEET_SCALE_TOLERANCE for ratio in FEET_SCALES)
+    in_feet = reading_feet() and any(abs(mm_per_pt / (25.4 / 72.0 * ratio) - 1.0) <= FEET_SCALE_TOLERANCE for ratio in FEET_SCALES)
     if (len(best) < (MIN_INTERVALS_AT_A_FEET_SCALE if in_feet else MIN_INTERVALS_TO_SET_SCALE) or 2 * len(best) <= len(intervals) or not all(levels.values())
             or sum(map(len, levels.values())) < MIN_CHAINS):
         return None

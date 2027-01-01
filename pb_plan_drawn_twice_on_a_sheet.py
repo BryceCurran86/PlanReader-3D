@@ -96,6 +96,7 @@ def sizes_onto_the_named_plan(page: Any, lines: Sequence[dict[str, Any]], is_roo
     None, and nothing touched, if there are not two of the same plan, or the scale is not both printed and borne out by the dimensions."""
     import fitz
 
+    from pb_imperial_sheets import set_drawn_in_feet
     from pb_residential_scale_chains import TOLERANCE, scale_from_chains
 
     said = [(" ".join(line["text"].split()), line) for line in lines]
@@ -121,7 +122,8 @@ def sizes_onto_the_named_plan(page: Any, lines: Sequence[dict[str, Any]], is_roo
     apart = other[2] <= plan[0] or other[0] >= plan[2] or other[3] <= plan[1] or other[1] >= plan[3]
     if (not apart or len(same) < SAME_SHARE * len([s for s in near if _middle_in(s, plan)]) or not all(_middle_in(r, plan) for r in rooms)):
         return None
-    scale = scale_from_chains([(str(w[4]), tuple(w[:4])) for w in page.get_text("words")], drawings)
+    with set_drawn_in_feet():
+        scale = scale_from_chains([(str(w[4]), tuple(w[:4])) for w in page.get_text("words")], drawings)
     printed = {int(m.group(1)) for text, _line in said for m in _PRINTED_SCALE_RE.finditer(text)}
     if scale is None or not any(abs(scale["mm_per_pt"] / (25.4 / 72.0 * n) - 1.0) <= TOLERANCE for n in printed):
         return None

@@ -1,5 +1,6 @@
 """North American sheets break the dimension line for its number, and a small house has only a handful of sizes."""
 import pb_residential_scale_chains as chains
+from pb_imperial_sheets import set_drawn_in_feet
 
 PT = 25.4 / 72.0
 
@@ -24,14 +25,17 @@ def _house(ratio, *, numbers_across=False, shrink=1.0):
 
 def test_six_sizes_on_broken_lines_prove_a_quarter_inch_to_the_foot():
     for across in (False, True):
-        found = chains.scale_from_chains(*_house(48, numbers_across=across))
+        with set_drawn_in_feet():
+            found = chains.scale_from_chains(*_house(48, numbers_across=across))
         assert found and found["agreeing_intervals"] == 6
         assert abs(found["mm_per_pt"] / (PT * 48) - 1) < 0.001
 
 
 def test_six_sizes_are_not_enough_at_any_other_scale():
-    assert chains.scale_from_chains(*_house(50)) is None
-    assert chains.scale_from_chains(*_house(48, shrink=1.03)) is None      # printed at another size: the scale is not a feet one
+    assert chains.dimension_intervals(*_house(48)) == []          # a metric set is read as it always was
+    with set_drawn_in_feet():
+        assert chains.scale_from_chains(*_house(50)) is None
+        assert chains.scale_from_chains(*_house(48, shrink=1.03)) is None      # printed at another size: the scale is not a feet one
 
 
 def test_two_lines_far_apart_are_not_one_broken_line():
