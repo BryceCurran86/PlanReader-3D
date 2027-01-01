@@ -275,6 +275,8 @@ def test_glass_standing_out_from_the_wall_before_a_mixer_is_a_shower():
 
     assert not _screened_showers([*glass, *_mixer(2400, 800)], _wet_plan(glass), [box(2000 / MM, 200 / MM, 2400 / MM, 700 / MM)], MM)      # a toilet stands there
     assert not _screened_showers([*glass, *_mixer(2400, 800)], _wet_plan(glass, "BED"), [], MM)
+    beyond = [((3500 / MM, 0), (3500 / MM, 1800 / MM), 0)]                                             # a line past the room's own wall
+    assert not _screened_showers([*beyond, *_mixer(3000, 800)], _wet_plan(beyond), [], MM)
 
 
 def test_a_tray_inside_a_tray_needs_its_waste():
@@ -286,3 +288,17 @@ def test_a_tray_inside_a_tray_needs_its_waste():
     shapes = [_shape(q, MM) for q in (outer, inner, waste)]
     plan = _wet_plan([])
     assert len(_ringed_trays(shapes, plan, MM)) == 1 and not _ringed_trays(shapes[:2], plan, MM)
+
+
+def test_a_hob_is_known_by_four_marks_or_a_row_of_knobs():
+    from shapely.geometry import Point, box
+
+    from pb_residential_drawn_fixtures import _shape, _tops_by_their_marks
+
+    plan = _wet_plan([], "KITCHEN")
+    plan.tops = [box(0, 0, 600 / MM, 500 / MM)]
+    square = lambda x, y, w: box((x - w / 2) / MM, (y - w / 2) / MM, (x + w / 2) / MM, (y + w / 2) / MM)
+    marks = [_shape(square(x, y, 180), MM) for x in (160, 440) for y in (130, 370)]
+    knobs = [_shape(Point(x / MM, 460 / MM).buffer(15 / MM), MM) for x in (120, 220, 320, 420)]
+    assert len(_tops_by_their_marks(marks, plan, MM)) == 1 and len(_tops_by_their_marks(knobs, plan, MM)) == 1
+    assert not _tops_by_their_marks(marks[:3], plan, MM) and not _tops_by_their_marks(knobs[:3], plan, MM) and not _tops_by_their_marks([], plan, MM)

@@ -604,6 +604,37 @@ def _gridded_tops(burners, bowls, plan: _Plan, mm: float) -> list[tuple[float, f
     return _merge(out, 0.0)
 
 
+def _four_square(points, mm: float) -> bool:
+    """Whether four of these stand at the corners of a level rectangle the size of a hob's burners."""
+    near = lambda p, q: abs(p.x - q.x) * mm <= 35.0 and abs(p.y - q.y) * mm <= 35.0
+    return any(150.0 <= (c.x - a.x) * mm <= 560.0 and 150.0 <= (c.y - a.y) * mm <= 460.0 and any(near(q, Point(a.x, c.y)) for q in points) and any(near(q, Point(c.x, a.y)) for q in points)
+               for a in points for c in points)
+
+
+def _tops_by_their_marks(shapes, plan: _Plan, mm: float) -> list[tuple[float, float, float, float]]:
+    """A hob's outline that holds four like marks at the corners of a rectangle, or a row of four knobs or more, or four knobs beside one ring: burners are not always drawn round."""
+    small = [s for s in shapes if s["long"] <= 300.0]
+    out = []
+    for top in plan.tops:
+        inside = [s for s in small if top.contains(s["poly"])]
+        marks: list[Any] = []
+        for s in sorted(inside, key=lambda s: -s["long"]):
+            if 95.0 <= s["short"] and all(s["poly"].centroid.distance(o["poly"].centroid) * mm > 120.0 for o in marks):
+                marks.append(s)
+        like = bool(marks) and max(s["long"] for s in marks) <= 2.6 * min(s["long"] for s in marks)
+        knobs = _apart_points([s["poly"].centroid for s in inside if 10.0 <= s["long"] <= 50.0 and s["round"] > 0.75], 25.0 / mm)
+        row = False
+        for k in knobs:
+            for i in (0, 1):
+                line = sorted(q.coords[0][i] for q in knobs if abs(q.coords[0][1 - i] - k.coords[0][1 - i]) * mm <= 12.0)
+                steps = [(b - a) * mm for a, b in zip(line, line[1:])]
+                row = row or (len(line) >= 4 and min(steps) >= 35.0 and max(steps) <= 150.0 and max(steps) <= 1.6 * min(steps))
+        if (4 <= len(marks) <= 5 and like and _four_square([s["poly"].centroid for s in marks], mm)) or row or (
+                len(knobs) >= 4 and len(marks) <= 3 and any(s["round"] > 0.84 and 150.0 <= s["short"] <= 300.0 for s in inside)):
+            out.append(tuple(top.bounds))
+    return _merge(out, 0.0)
+
+
 def _cooktops(burners, bowls, plan: _Plan, mm: float) -> list[tuple[float, float, float, float]]:
     """Four burners or more standing together, out to the edges of the top drawn round them."""
     single: list[dict[str, Any]] = []
@@ -626,7 +657,7 @@ def _cooktops(burners, bowls, plan: _Plan, mm: float) -> list[tuple[float, float
         mx, my = (x0 + x1) / 2.0, (y0 + y1) / 2.0
         if min(sum(c.x < mx - 60 / mm for c in g), sum(c.x > mx + 60 / mm for c in g), sum(c.y < my - 40 / mm for c in g), sum(c.y > my + 40 / mm for c in g)) < 1:
             continue
-        if _sinks_in(box(x0, y0, x1, y1).buffer(60.0 / mm), single, bowls, mm):
+        if not (len(g) <= 6 and _four_square(g, mm)) and _sinks_in(box(x0, y0, x1, y1).buffer(60.0 / mm), single, bowls, mm):
             continue                                               # a pair of sinks with its taps and wastes
         reach = 330.0 / mm
 
@@ -770,7 +801,7 @@ def _screened_showers(strokes, plan: "_Plan", taken: Sequence[Polygon], mm: floa
                 continue
             for at, a, b in (r[:3] for r in plan.any_lines[up]):
                 end = min((lo, hi), key=lambda e: abs(e - at))
-                if not 740.0 <= abs(end - at) * mm <= 1300.0:
+                if not lo < at < hi or not 740.0 <= abs(end - at) * mm <= 1300.0:
                     continue
                 part = room.intersection(box(min(at, end), y0, max(at, end), y1) if up else box(x0, min(at, end), x1, max(at, end)))
                 if part.is_empty or part.area < 0.93 * box(*part.bounds).area:          # the end of the room is a plain rectangle
@@ -783,7 +814,8 @@ def _screened_showers(strokes, plan: "_Plan", taken: Sequence[Polygon], mm: floa
                     continue
                 strip = (min(at, end), near, max(at, end), far) if up else (near, min(at, end), far, max(at, end))
                 body = box(*strip).buffer(-40.0 / mm)
-                if any(t.intersection(body).area > 0.02 * body.area for t in taken):
+                pane = LineString([(at, max(a, near)), (at, min(b, far))] if up else [(max(a, near), at), (min(b, far), at)]).buffer(60.0 / mm, cap_style=2)
+                if any(t.intersection(body).area > 0.02 * body.area or t.intersects(pane) for t in taken):          # a bath's edge or a cistern's back is no glass
                     continue
                 inside = [q for q in small if strip[0] < q[0] < strip[2] and strip[1] < q[1] < strip[3]]
                 mixer = max((sum(math.dist(q, o) * mm <= 170.0 for o in inside) for q in inside), default=0)
@@ -1259,6 +1291,8 @@ def drawn_fixtures(drawings: Sequence[Mapping[str, Any]], regions: Sequence[Mapp
 
     fittings = [("cooktop", b) for b in _cooktops(burners, bowls, plan, mm)]
     fittings += [("cooktop", b) for b in _gridded_tops(burners, bowls, plan, mm) if not any(box(*b).intersects(box(*c)) for _k, c in fittings)]
+    fittings += [("cooktop", b) for b in _tops_by_their_marks(shapes, plan, mm) if re.search(r"KIT|KTCH|LIVING|DINING|MEALS|FAMILY|NO NAME", plan.room_at((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0), re.I)
+                 and not any(box(*b).intersects(box(*c)) for _k, c in fittings)]
     marked = _marked(words, shapes, plan, mm)
     machines = [box(*(m.get("drawn") or m["b"])) for m in marked]                          # the drum or the tray drawn in a machine is no sink
     bowls = [s for s in bowls if not any(m.contains(s["poly"].centroid) for m in machines) and not (UNNAMED_RE.search(plan.room_at(*s["poly"].centroid.coords[0])) and _tagged(s["poly"], plan, mm))]
