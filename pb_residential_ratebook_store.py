@@ -17,7 +17,9 @@ from pathlib import Path
 import sqlite3
 from typing import Any, Mapping, Optional
 
-DEFAULT_RATEBOOK_DB = Path(__file__).resolve().parent / "planreader_data" / "company_ratebook.db"
+from pb_data_dir import planreader_data_dir
+
+DEFAULT_RATEBOOK_DB = planreader_data_dir() / "company_ratebook.db"
 
 
 def _connect(db_path: Path | str = DEFAULT_RATEBOOK_DB) -> sqlite3.Connection:

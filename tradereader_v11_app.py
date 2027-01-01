@@ -31,7 +31,7 @@ def _v11_trade_prompt(profile):
     return prompt
 
 
-def _v11_trade_takeoff_page(workspace, session_api_key, ai_provider="OpenAI"):
+def _v11_trade_takeoff_page(workspace, session_api_key, ai_provider="Google Gemini"):
     trade_name, _profile = base.current_trade()
     if trade_modules.get_trade_module(trade_name) is None:
         return _original_trade_takeoff_page(workspace, session_api_key, ai_provider)

@@ -213,7 +213,7 @@ def run_trade_ai_plan_read(
     page_ids: Sequence[int],
     api_key: str,
     model: str,
-    provider: str = "OpenAI",
+    provider: str = "Google Gemini",
 ) -> Dict[str, Any]:
     pages = _page_rows(workspace_id, page_ids)
     if not pages:
@@ -282,7 +282,7 @@ def run_trade_render_read(
     page_ids: Sequence[int],
     api_key: str,
     model: str,
-    provider: str = "OpenAI",
+    provider: str = "Google Gemini",
 ) -> Dict[str, Any]:
     pages = _page_rows(workspace_id, page_ids)
     if not pages:
@@ -475,7 +475,7 @@ def _save_takeoff_rows(workspace_id: int, frame: pd.DataFrame) -> int:
 def trade_takeoff_page(
     workspace: Dict[str, Any],
     session_api_key: str,
-    ai_provider: str = "OpenAI",
+    ai_provider: str = "Google Gemini",
 ) -> None:
     app.hero(workspace)
     trade_name, profile = current_trade()
@@ -540,7 +540,7 @@ def trade_takeoff_page(
                     app.st.rerun()
             if not app.resolve_ai_key(ai_provider, session_api_key):
                 app.st.warning(
-                    "Configure OPENAI_API_KEY / GEMINI_API_KEY or enter a session key in the sidebar to enable AI."
+                    "Configure GEMINI_API_KEY or enter a session key in the sidebar to enable AI."
                 )
 
     with tabs[1]:
@@ -902,19 +902,12 @@ def main() -> None:
     password_gate()
 
     workspace_id = trade_sidebar()
-    ai_provider = app.st.sidebar.selectbox(
-        "AI provider",
-        app.AI_PROVIDERS,
-        index=app.AI_PROVIDERS.index(app.resolve_ai_provider())
-        if app.resolve_ai_provider() in app.AI_PROVIDERS
-        else 0,
-        key="tradereader_ai_provider",
-    )
+    ai_provider = app.resolve_ai_provider()
     session_api_key = app.st.sidebar.text_input(
-        "AI API key (session only)",
+        "Google Gemini API key (session only)",
         type="password",
         key="tradereader_ai_key",
-        help="Leave blank when the provider key is configured in the deployment environment.",
+        help="Leave blank when GEMINI_API_KEY is configured in the deployment environment.",
     )
     if app.resolve_ai_key(ai_provider, session_api_key):
         app.st.sidebar.success("AI plan reading ready")

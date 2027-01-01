@@ -248,11 +248,11 @@ def run(pdfs: Sequence[str], background: int, operations: Sequence[str], session
         "AUTOPILOT (first run)": lambda: app.run_planreader_autopilot(workspace_id, force=True),
         "OPEN WORKSPACE (dashboard)": lambda: app.dashboard_page(workspace),
         "OPEN JOB & DOCUMENTS": lambda: app.project_documents_page(workspace, None, {"email": "profile@example.com"}),
-        "OPEN TAKEOFF": lambda: app.subscription_takeoff_page(workspace, "", "OpenAI"),
+        "OPEN TAKEOFF": lambda: app.subscription_takeoff_page(workspace, "", "Google Gemini"),
         "TAKEOFF REVIEW QUERY": lambda: app.dataframe_for_takeoff(workspace_id),
         "OPEN REVIEW & QA": lambda: __import__("pb_commercial_review_v161").render_commercial_review_workspace(app, workspace),
         "OPEN PLAN MAPPER": lambda: app.plan_mapper_page(workspace),
-        "OPEN 3D MODEL": lambda: app.model_3d_page(workspace, "", "OpenAI"),
+        "OPEN 3D MODEL": lambda: app.model_3d_page(workspace, "", "Google Gemini"),
         "AUTO GEOMETRY PUBLICATION": lambda: app.run_auto_geometry(workspace_id),
         "REPROCESS DOCUMENT": lambda: [app.process_document(d, force=True) for d in documents],
     }

@@ -2,10 +2,13 @@ name: Docker Runtime Smoke
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, "antigravity/*"]
     paths:
       - Dockerfile
+      - .dockerignore
       - requirements.txt
+      - requirements-online.txt
+      - pb_planreader_server.py
       - render.yaml
       - pb_planreader_pdf_extractor.py
       - .github/workflows/docker-runtime-smoke.yml
@@ -36,6 +39,59 @@ jobs:
       - name: Verify Tesseract runtime
         run: docker run --rm planreader-production tesseract --version
 
+      - name: Read drawn text with the same reader as on the checked computer
+        run: |
+          docker run --rm -i planreader-production python - <<'PY'
+          import cv2, numpy as np, scipy
+          from pb_portable_raster_ocr_authority import RapidOCRBackend, select_production_ocr_backend
+          assert cv2.__version__.startswith("5.0.0"), cv2.__version__
+          assert RapidOCRBackend().is_available()
+          assert isinstance(select_production_ocr_backend()[0], RapidOCRBackend)
+          from rapidocr import RapidOCR
+          page = np.full((120, 520, 3), 255, np.uint8)
+          cv2.putText(page, "KITCHEN 2700", (20, 75), cv2.FONT_HERSHEY_SIMPLEX, 1.6, (0, 0, 0), 3)
+          read = " ".join(RapidOCR()(page).txts)
+          assert "2700" in read, read
+          PY
+
+      - name: Sign in with a JobHub login kept in PostgreSQL
+        run: |
+          set -euo pipefail
+          docker network create planreader-test
+          # PlanReader only talks to JobHub's database over an encrypted connection, so the test database has a throwaway certificate.
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=jobhub-db -keyout "$RUNNER_TEMP/db.key" -out "$RUNNER_TEMP/db.crt" 2>/dev/null
+          sudo chown 999:999 "$RUNNER_TEMP/db.key" && sudo chmod 600 "$RUNNER_TEMP/db.key"
+          docker run -d --name jobhub-db --network planreader-test -e POSTGRES_HOST_AUTH_METHOD=trust \
+            -v "$RUNNER_TEMP/db.key:/tls/db.key:ro" -v "$RUNNER_TEMP/db.crt:/tls/db.crt:ro" \
+            postgres:16 -c ssl=on -c ssl_cert_file=/tls/db.crt -c ssl_key_file=/tls/db.key >/dev/null
+          for attempt in $(seq 1 30); do docker exec jobhub-db pg_isready -U postgres -h 127.0.0.1 >/dev/null && break; sleep 1; done
+          docker run --rm -i --network planreader-test -e PLANREADER_DATA_DIR=/tmp/planreader \
+            -e JOBHUB_DATABASE_URL=postgresql://postgres@jobhub-db/postgres planreader-production python - <<'PY'
+          import hashlib, os, psycopg2
+          from streamlit.testing.v1 import AppTest
+          con = psycopg2.connect(os.environ["JOBHUB_DATABASE_URL"])
+          cur = con.cursor()
+          cur.execute("""CREATE TABLE app_users (id SERIAL PRIMARY KEY, username TEXT, password_hash TEXT, role TEXT, active INTEGER, organization_id INTEGER);
+              CREATE TABLE organizations (id INTEGER PRIMARY KEY, subscription_status TEXT);
+              CREATE TABLE organization_settings (organization_id INTEGER, setting_key TEXT, setting_value TEXT);
+              CREATE TABLE jobs (id INTEGER PRIMARY KEY, job_no TEXT, job_name TEXT, organization_id INTEGER);
+              INSERT INTO organizations VALUES (7,'Active'),(8,'Active');
+              INSERT INTO jobs VALUES (1,'J1','Ours',7),(2,'J2','Theirs',8)""")
+          cur.execute("INSERT INTO app_users(username,password_hash,role,active,organization_id) VALUES ('Ann',%s,'admin',1,7)",
+                      (hashlib.sha256(b"right").hexdigest(),))
+          con.commit()
+          page = AppTest.from_file("/app/pb_planreader_v133_app.py", default_timeout=100).run()
+          assert not page.exception, page.exception
+          assert page.text_input, [e.value for e in page.error]
+          page.text_input[0].set_value("ann"); page.text_input[1].set_value("right"); page.button[0].click().run()
+          assert not page.exception, page.exception
+          again = AppTest.from_file("/app/pb_planreader_v133_app.py", default_timeout=100)
+          again.session_state["planreader_user"] = page.session_state["planreader_user"]
+          again.run()
+          shown = str([o for s in again.sidebar.selectbox for o in s.options])
+          assert "Ours" in shown and "Theirs" not in shown, shown
+          PY
+
       - name: Smoke-test app under 512MB
         run: |
           set -euo pipefail
@@ -61,5 +117,13 @@ jobs:
           done
 
           grep -q 'ok' /tmp/health.txt
+          curl --fail --silent http://127.0.0.1:10000/api/health | grep -q '"dist_ready": true'
+          curl --fail --silent http://127.0.0.1:10000/studio | grep -q 'PlanReader'
+          test "$(curl --silent -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:10000/api/commercial/auth/register)" != "200"
+          docker exec planreader-app sh -c 'PLANREADER_SESSION_SECRET=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d " \n") python -c "
+          import json, sys
+          from planreader_commercial.preflight import run_preflight_checks
+          r = run_preflight_checks(require_production_secrets=True)
+          print(json.dumps(r, indent=1)); sys.exit(not r[\"ready\"])"'
           docker stats --no-stream planreader-app
           test "$(docker inspect -f '{{.State.OOMKilled}}' planreader-app)" = "false"

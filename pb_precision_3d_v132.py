@@ -285,7 +285,7 @@ def apply(app: Any) -> None:
     app._pb_precision_3d_v132_applied = True
     base_model_page = app.model_3d_page
 
-    def _precision_model_page(workspace, session_api_key="", ai_provider="OpenAI"):
+    def _precision_model_page(workspace, session_api_key="", ai_provider="Google Gemini"):
         app.hero(workspace)
         with app.st.expander("Precision 3D · measured plan geometry", expanded=True):
             precision_panel(app, workspace)
