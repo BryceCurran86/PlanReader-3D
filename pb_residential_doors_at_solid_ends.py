@@ -1,0 +1,204 @@
+"""A door swing hung between two ends of a wall that is filled in, at any angle; and swings left over that are no missed door.
+
+Along the line a leaf shuts on there is solid wall behind the hinge, nothing for the length of the leaf, and solid wall again past the latch.
+That holds whatever way the wall runs and however short its stub beside the door is.
+"""
+from __future__ import annotations
+
+import math
+import re
+from statistics import median
+from typing import Any, Mapping, Sequence
+
+from shapely.geometry import LineString, Point
+from shapely.ops import unary_union
+from shapely.strtree import STRtree
+
+STEP_MM = 20.0
+REACH_MM = 380.0                       # how far either side of the hinge its wall may stand
+WALL_MM = (60.0, 360.0)
+BEHIND_THE_HINGE_MM = 110.0            # a frame's width, or a little more
+PAST_THE_LATCH_MM = 160.0
+SHORTEST_END_MM = 60.0
+LEAF_MM = (560.0, 1250.0)
+GATE_RE = re.compile(r"^(?:GATES?|TURNSTILE)$")
+ANGLE_RE = re.compile(r"^\d{1,3}(?:\.\d+)?\s*[\u00b0\u00ba]$")
+
+
+def _spans(shape: Any, line: LineString) -> list[tuple[float, float]]:
+    """Where a line runs through a shape, as lengths along the line."""
+    cut = line.intersection(shape)
+    found = sorted(tuple(sorted(line.project(Point(p)) for p in (g.coords[0], g.coords[-1]))) for g in getattr(cut, "geoms", [cut])
+                   if g.geom_type == "LineString" and not g.is_empty)
+    joined: list[list[float]] = []
+    for lo, hi in found:
+        if joined and lo - joined[-1][1] <= 1e-3:
+            joined[-1][1] = max(joined[-1][1], hi)
+        else:
+            joined.append([lo, hi])
+    return [(lo, hi) for lo, hi in joined]
+
+
+def _gap_shut_by(arc: Any, shut: Sequence[float], solid: Any, mm: float) -> dict[str, float] | None:
+    """The gap a leaf shuts, as (from, to) along its line and (from, to) across it, in millimetres from the hinge."""
+    leaf = arc.radius_pt * mm
+    (cx, cy), r = arc.centre, arc.radius_pt
+    ux, uy = (shut[0] - cx) / r, (shut[1] - cy) / r
+    back, far = 300.0, leaf + 400.0
+    rows: list[tuple[float, float, float]] = []
+    for k in range(int(-REACH_MM / STEP_MM), int(REACH_MM / STEP_MM) + 1):
+        off = (k + 0.5) * STEP_MM
+        at = lambda s, off=off: (cx + (s * ux - off * uy) / mm, cy + (s * uy + off * ux) / mm)
+        spans = [(lo * mm - back, hi * mm - back) for lo, hi in _spans(solid, LineString([at(-back), at(far)]))]
+        before = [q for q in spans if q[1] <= leaf / 2.0]
+        after = [q for q in spans if q[0] >= leaf / 2.0]
+        if len(before) + len(after) != len(spans) or not before or not after:
+            continue
+        a, b = max(before, key=lambda q: q[1]), min(after, key=lambda q: q[0])
+        if -BEHIND_THE_HINGE_MM <= a[1] <= 40.0 and -40.0 <= b[0] - leaf <= PAST_THE_LATCH_MM and min(a[1] - a[0], b[1] - b[0]) >= SHORTEST_END_MM:
+            rows.append((off, a[1], b[0]))
+    runs: list[list[tuple[float, float, float]]] = []
+    for row in rows:
+        if runs and row[0] - runs[-1][-1][0] <= STEP_MM * 1.5 and abs(row[1] - runs[-1][-1][1]) <= 30.0 and abs(row[2] - runs[-1][-1][2]) <= 30.0:
+            runs[-1].append(row)
+        else:
+            runs.append([row])
+    fit = [run for run in runs if WALL_MM[0] <= len(run) * STEP_MM <= WALL_MM[1] and run[0][0] - STEP_MM / 2 - 90.0 <= 0.0 <= run[-1][0] + STEP_MM / 2 + 90.0]
+    if len(fit) != 1:
+        return None
+    run = fit[0]
+    return {"lo": median(q[1] for q in run), "hi": median(q[2] for q in run), "near": run[0][0] - STEP_MM / 2, "far": run[-1][0] + STEP_MM / 2}
+
+
+def doors_at_solid_ends(drawings: Sequence[Mapping[str, Any]], arcs: Sequence[Any], *, mm_per_pt: float, taken: Sequence[Sequence[float]] = ()) -> list[dict[str, Any]]:
+    """Doors for the swings whose leaf shuts a gap between two ends of a filled wall."""
+    from pb_residential_wall_segments import _solid_shapes
+
+    arcs = [a for a in arcs if LEAF_MM[0] <= a.radius_pt * mm_per_pt <= LEAF_MM[1]]
+    shapes = _solid_shapes(drawings, mm_per_pt) if arcs else []
+    if not shapes:
+        return []
+    tree, out = STRtree(shapes), []
+    for arc in arcs:
+        near = Point(arc.centre).buffer(arc.radius_pt + 500.0 / mm_per_pt).envelope
+        solid = unary_union([shapes[int(i)].intersection(near) for i in tree.query(near)]).buffer(1.5 / mm_per_pt, join_style=2)
+        if solid.is_empty:
+            continue
+        ways = [(s, o, gap) for s, o in ((arc.start, arc.end), (arc.end, arc.start)) if (gap := _gap_shut_by(arc, s, solid, mm_per_pt))]
+        if len(ways) != 1:
+            continue
+        shut, open_, gap = ways[0]
+        r, (cx, cy) = arc.radius_pt, arc.centre
+        ux, uy = (shut[0] - cx) / r, (shut[1] - cy) / r
+        slant = math.degrees(math.atan2(uy, ux)) % 180.0
+        square = min(slant, abs(slant - 90.0), 180.0 - slant) <= 1.5
+        if square:
+            ux, uy = (math.copysign(1.0, ux), 0.0) if abs(ux) > abs(uy) else (0.0, math.copysign(1.0, uy))
+        corner = lambda s, d: (cx + (s * ux - d * uy) / mm_per_pt, cy + (s * uy + d * ux) / mm_per_pt)
+        four = [corner(gap["lo"], gap["near"]), corner(gap["hi"], gap["near"]), corner(gap["hi"], gap["far"]), corner(gap["lo"], gap["far"])]
+        box = [min(p[0] for p in four), min(p[1] for p in four), max(p[0] for p in four), max(p[1] for p in four)]
+        if any(min(box[2], t[2]) - max(box[0], t[0]) > 0.3 * min(box[2] - box[0], t[2] - t[0]) and min(box[3], t[3]) - max(box[1], t[1]) > 0.3 * min(box[3] - box[1], t[3] - t[1])
+               for t in [*taken, *(o["bounds_pdf_pts"] for o in out)]):
+            continue
+        wide = round(gap["hi"] - gap["lo"], 1)
+        door = {"kind": "swing", "opening_category": "door", "detector": "swing_between_solid_wall_ends", "gap_kind": "swing",
+                "axis": "angled" if not square else "horizontal" if abs(ux) > abs(uy) else "vertical",
+                "hinge_pdf_pts": [[round(v, 3) for v in arc.centre]], "closed_line_pdf_pts": [[round(v, 3) for v in arc.centre], [round(v, 3) for v in shut]],
+                "open_leaf_end_pdf_pts": [[round(v, 3) for v in open_]], "bounds_pdf_pts": [round(v, 3) for v in box],
+                "gap_width_mm": wide, "measured_opening_width_mm": wide, "measured_leaf_width_mm": round(r * mm_per_pt, 1), "width_basis": "jamb_to_jamb_drawn_gap",
+                "wall_thickness_mm": round(gap["far"] - gap["near"], 1), "printed_width_mm": None, "printed_label": None,
+                "width_reconciliation_status": "drawn_leaf_only_no_printed_width", "arc_path_indices": sorted(arc.paths),
+                "physical_opening_authenticated": False, "tag_bound": False}
+        if not square:
+            door.update(corners_pdf_pts=[[round(v, 3) for v in p] for p in four], wall_angle_deg=round(slant, 2))
+        out.append(door)
+    return out
+
+
+OUTSIDE_RE = re.compile(r"^(?:BALCON(?:Y|IES)|TERRACE|PATIO|DECK|ALFRESCO|VERANDAH?|PORCH|COURTYARD|COURT|COVERED|P\.?O\.?S\.?)$")
+DOOR_WIDE_MM, NAME_WITHIN_MM = 2400.0, 3500.0
+INSIDE_WALL_MM = 122.0                 # an outside window sits in a thicker wall
+
+
+def panels_at_solid_ends(panels: Sequence[Mapping[str, Any]], drawings: Sequence[Mapping[str, Any]], words: Sequence[Sequence[Any]], *, mm_per_pt: float) -> list[dict[str, Any]]:
+    """Glass panels passing one another from one end of a filled wall to another are an opening, though nothing is printed to name it:
+    a sliding door in a thin inside wall, or where they are wide and open to a named outdoor space; else a window."""
+    from shapely.geometry import box
+
+    from pb_residential_wall_segments import _solid_shapes
+
+    shapes = _solid_shapes(drawings, mm_per_pt) if panels and mm_per_pt else []
+    if not shapes:
+        return []
+    tree, out = STRtree(shapes), []
+    for row in panels:
+        b = [float(v) for v in row["bounds_pdf_pts"]]
+        k = 0 if b[2] - b[0] >= b[3] - b[1] else 1
+        level, deep, past = (b[1 - k] + b[3 - k]) / 2.0, 30.0 / mm_per_pt, 180.0 / mm_per_pt
+        strip = lambda lo, hi: box(lo, level - deep, hi, level + deep) if k == 0 else box(level - deep, lo, level + deep, hi)
+        ends = [strip(b[k] - past, b[k]), strip(b[k + 2], b[k + 2] + past)]
+        solid = lambda q: unary_union([shapes[int(i)].intersection(q) for i in tree.query(q)]).area / q.area
+        if any(solid(q) < 0.6 for q in ends) or solid(strip(b[k], b[k + 2])) > 0.2:
+            continue
+        wide = (b[k + 2] - b[k]) * mm_per_pt
+        here = box(*b)
+        outside = any(OUTSIDE_RE.match(str(w[4]).strip(" .,()").upper()) and here.distance(Point((w[0] + w[2]) / 2.0, (w[1] + w[3]) / 2.0)) * mm_per_pt <= NAME_WITHIN_MM for w in words)
+        door = float(row.get("wall_thickness_mm") or 0.0) <= INSIDE_WALL_MM or wide >= DOOR_WIDE_MM and outside
+        out.append({**row, "label": None, "tag_bound": False, "opening_category": "window" if not door else "stacker" if int(row.get("panel_count") or 2) >= 3 else "sliding_door",
+                    "evidence_basis": "panels_from_one_solid_wall_end_to_another"})
+    return out
+
+
+def _on_the_arc(c: Sequence[float], ends: Sequence[Sequence[float]], share: float, r: float) -> Point:
+    a0, a1 = (math.atan2(e[1] - c[1], e[0] - c[0]) for e in ends)
+    at = a0 + ((a1 - a0 + math.pi) % (2 * math.pi) - math.pi) * share
+    return Point(c[0] + r * math.cos(at), c[1] + r * math.sin(at))
+
+
+def swings_accounted_for(abstained: Sequence[Mapping[str, Any]], openings: Sequence[Mapping[str, Any]], drawings: Sequence[Mapping[str, Any]],
+                         words: Sequence[Sequence[Any]], mm_per_pt: float) -> list[dict[str, Any]]:
+    """The swings left over, with those told apart that are no missed door: one at an opening already read, a wall's own rounded corner, a gate, an angle's mark."""
+    from pb_residential_wall_segments import _solid_shapes
+
+    if not mm_per_pt or not abstained:
+        return [dict(x) for x in abstained]
+    shapes = _solid_shapes(drawings, mm_per_pt)
+    tree = STRtree(shapes) if shapes else None
+    said = [(str(w[4]).strip().upper(), ((float(w[0]) + float(w[2])) / 2.0, (float(w[1]) + float(w[3])) / 2.0)) for w in words]
+    boxes = [[float(v) for v in o["bounds_pdf_pts"]] for o in openings if o.get("bounds_pdf_pts") and o.get("axis") != "angled"]
+
+    def why(x: Mapping[str, Any]) -> str | None:
+        c, ends = x["centre_pdf_pts"], x.get("swing_ends_pdf_pts")
+        if not ends:
+            return None
+        r = math.dist(c, ends[0])
+        for b in boxes:
+            k = 0 if b[2] - b[0] >= b[3] - b[1] else 1
+            if max(b[1 - k] - c[1 - k], c[1 - k] - b[3 - k]) * mm_per_pt > 90.0:
+                continue
+            if min(c[k] - b[k], b[k + 2] - c[k]) * mm_per_pt >= 150.0:
+                return "opening_already_read"                       # drawn on the middle of it
+            for e in ends:
+                lo, hi = sorted((c[k], e[k]))
+                if abs(e[1 - k] - c[1 - k]) <= 0.1 * r and min(hi, b[k + 2]) - max(lo, b[k]) >= 0.8 * r:
+                    return "opening_already_read"
+        if tree is not None:
+            for way in (1.0, -1.0):
+                at = [_on_the_arc(c, ends, s, r + way * 45.0 / mm_per_pt) for s in (0.2, 0.35, 0.5, 0.65, 0.8)]
+                if sum(any(shapes[int(i)].contains(p) for i in tree.query(p)) for p in at) >= 4:
+                    return "curve_of_a_wall"
+        mid = _on_the_arc(c, ends, 0.5, 0.6 * r)
+        for t, at in said:
+            if GATE_RE.match(t) and math.dist(at, (mid.x, mid.y)) <= 1.1 * r:
+                return "gate"
+            if ANGLE_RE.match(t) and math.dist(at, c) <= 1.3 * r:
+                return "mark_of_an_angle"
+        return None
+
+    return [dict(x, reason=found) if x.get("reason") in ("no_unique_wall_gap_for_closed_leaf", "closed_direction_ambiguous", "wall_gap_wider_than_leaf_without_drawn_sidelight")
+            and (found := why(x)) else dict(x) for x in abstained]
+
+
+NOT_MISSED = ("opening_already_read", "curve_of_a_wall", "gate", "mark_of_an_angle")
+
+__all__ = ["NOT_MISSED", "doors_at_solid_ends", "panels_at_solid_ends", "swings_accounted_for"]

@@ -1,0 +1,78 @@
+"""A swing between two ends of a filled wall is a door at any angle, panels between them are an opening, and some swings left over are no missed door."""
+import math
+
+import fitz
+import pytest
+
+from pb_residential_doors_at_solid_ends import doors_at_solid_ends, panels_at_solid_ends, swings_accounted_for
+from pb_residential_swing_door_arcs import SwingArc
+
+MM = 35.277778
+
+
+def turned(x, y, deg):
+    a = math.radians(deg)
+    return ((3000 + x * math.cos(a) - y * math.sin(a)) / MM, (3000 + x * math.sin(a) + y * math.cos(a)) / MM)
+
+
+def sheet(walls, deg=0.0):
+    doc = fitz.open()
+    p = doc.new_page(width=300, height=300)
+    for x0, y0, x1, y1 in walls:
+        p.draw_polyline([turned(*q, deg) for q in ((x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0))], fill=(.4, .4, .4), color=None, closePath=True)
+    return p.get_drawings()
+
+
+def leaf(deg=0.0, r=820):
+    return SwingArc(turned(0, 0, deg), r / MM, turned(r, 0, deg), turned(0, -r, deg), 90.0, 7)
+
+
+WALL = [(-1500, 0, -40, 100), (860, 0, 2500, 100)]
+
+
+@pytest.mark.parametrize("deg", [0.0, 90.0, 24.5, 155.0])
+def test_a_leaf_that_shuts_a_gap_in_a_filled_wall_is_a_door_whatever_way_the_wall_runs(deg):
+    (door,) = doors_at_solid_ends(sheet(WALL, deg), [leaf(deg)], mm_per_pt=MM)
+    assert door["opening_category"] == "door" and abs(door["gap_width_mm"] - 900) < 8 and abs(door["wall_thickness_mm"] - 100) <= 20
+    assert (door["axis"] == "angled") == (deg % 90 != 0) and ("corners_pdf_pts" in door) == (deg % 90 != 0)
+
+
+def test_a_short_stub_beside_the_door_is_enough_and_no_wall_or_a_wall_right_through_is_not():
+    assert doors_at_solid_ends(sheet([(-140, 0, -40, 100), (860, 0, 2500, 100)]), [leaf()], mm_per_pt=MM)
+    assert not doors_at_solid_ends(sheet([WALL[0]]), [leaf()], mm_per_pt=MM)
+    assert not doors_at_solid_ends(sheet([(-1500, 0, 2500, 100)]), [leaf()], mm_per_pt=MM)
+    box = doors_at_solid_ends(sheet(WALL), [leaf()], mm_per_pt=MM)[0]["bounds_pdf_pts"]
+    assert not doors_at_solid_ends(sheet(WALL), [leaf()], mm_per_pt=MM, taken=[box])
+
+
+def panel(x0, x1, deep):
+    a, b = turned(x0, 50 - deep / 2, 0), turned(x1, 50 + deep / 2, 0)
+    return {"bounds_pdf_pts": [*a, *b], "gap_width_mm": x1 - x0, "wall_thickness_mm": deep, "panel_count": 2, "axis": "horizontal"}
+
+
+def test_panels_between_solid_ends_are_a_window_or_by_their_wall_and_what_is_outside_a_door():
+    thick = sheet([(-1500, -100, 0, 200), (3000, -100, 5000, 200)])
+    said = [(*turned(1400, 900, 0), *turned(1600, 1000, 0), "BALCONY", 0, 0, 0)]
+    kind = lambda d, p, w=(): [o["opening_category"] for o in panels_at_solid_ends([p], d, w, mm_per_pt=MM)]
+    assert kind(thick, panel(0, 3000, 300)) == ["window"] and kind(thick, panel(0, 3000, 300), said) == ["sliding_door"]
+    assert kind(thick, panel(0, 3000, 90)) == ["sliding_door"]
+    assert kind(thick, panel(0, 1000, 300)) == []                       # nothing at its far end
+
+
+def swing(**k):
+    a = leaf()
+    return {"centre_pdf_pts": list(a.centre), "reason": "no_unique_wall_gap_for_closed_leaf", "swing_ends_pdf_pts": [list(a.start), list(a.end)], **k}
+
+
+def test_swings_that_are_no_missed_door_are_named():
+    why = lambda openings=(), drawings=(), words=(): swings_accounted_for([swing()], openings, drawings, words, MM)[0]["reason"]
+    at = lambda x, y, t: [(*turned(x - 50, y - 30, 0), *turned(x + 50, y + 30, 0), t, 0, 0, 0)]
+    assert why() == why(words=at(400, -300, "GARAGE")) == "no_unique_wall_gap_for_closed_leaf"
+    assert why(words=at(400, -300, "Gate")) == "gate" and why(words=at(300, -300, "95\u00b0")) == "mark_of_an_angle"
+    assert why([{"bounds_pdf_pts": [*turned(-40, 0, 0), *turned(860, 100, 0)]}]) == "opening_already_read"
+    assert why([{"bounds_pdf_pts": [*turned(-900, 0, 0), *turned(0, 100, 0)]}]) == "no_unique_wall_gap_for_closed_leaf"      # the next one along
+    doc = fitz.open()
+    p = doc.new_page(width=300, height=300)
+    ring = [turned(r * math.cos(t), -r * math.sin(t), 0) for r, way in ((820, 1), (930, -1)) for t in [math.radians(x) for x in range(0, 91, 5)][::way]]
+    p.draw_polyline([*ring, ring[0]], fill=(.4, .4, .4), color=None, closePath=True)
+    assert why(drawings=p.get_drawings()) == "curve_of_a_wall"

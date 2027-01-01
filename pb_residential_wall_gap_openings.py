@@ -2049,6 +2049,14 @@ def _what_they_are(abstained, arcs, drawings, mm_per_pt) -> list[dict[str, Any]]
             for k, x in enumerate(abstained)]
 
 
+def _accounted_for(abstained, openings, arcs, drawings, words, mm_per_pt) -> list[dict[str, Any]]:
+    from pb_residential_doors_at_solid_ends import swings_accounted_for
+
+    ends = {k: a for k, x in enumerate(abstained) for a in arcs if math.dist(a.centre, x["centre_pdf_pts"]) < 0.01}
+    return swings_accounted_for([dict(x, swing_ends_pdf_pts=[[round(v, 3) for v in e] for e in (ends[k].start, ends[k].end)]) if k in ends and not x.get("swing_ends_pdf_pts") else x
+                                 for k, x in enumerate(abstained)], openings, drawings, words, mm_per_pt)
+
+
 def still_unnamed(panels, openings, mm_per_pt) -> list[dict[str, Any]]:
     """The panels no reader has placed as an opening: one that lies along them for most of their length has."""
     near = 100.0 / mm_per_pt if mm_per_pt else 0.0
@@ -2549,6 +2557,17 @@ def detect_drawn_plan_openings(
         others += doorways_in_a_glass_frame([s[:5] for s in _axis_segments(drawings, set())], loose, mm_per_pt=mm_per_pt,
                                             glass=[o["bounds_pdf_pts"] for o in others if o["opening_category"] == "window"],
                                             taken=[o["bounds_pdf_pts"] for o in [*(doors.get("openings") or ()), *others]])
+        if angled_walls:             # a turned copy of the sheet is read for its square walls alone
+            from pb_residential_doors_at_solid_ends import doors_at_solid_ends
+
+            hung = [g for g in doors_at_solid_ends(drawings, loose, mm_per_pt=mm_per_pt, taken=[o["bounds_pdf_pts"] for o in [*(doors.get("openings") or ()), *others]])
+                    if _centre_inside(g["bounds_pdf_pts"], region_of_interest, MAX_WALL_MM / mm_per_pt)]
+            others += hung
+            abstained = [x for x in abstained if not any(math.dist(g["hinge_pdf_pts"][0], x["centre_pdf_pts"]) < 0.01 for g in hung)]
+    if mm_per_pt and unnamed_panels:
+        from pb_residential_doors_at_solid_ends import panels_at_solid_ends
+
+        others += panels_at_solid_ends(still_unnamed(unnamed_panels, [*(doors.get("openings") or ()), *others], mm_per_pt), drawings, [*words, *tag_words], mm_per_pt=mm_per_pt)
     for k, g in enumerate(others, 1):
         g["opening_id"] = f"gap-opening-{k:03d}"
     openings = list(doors.get("openings") or ()) + others
@@ -2575,7 +2594,7 @@ def detect_drawn_plan_openings(
         "swing_arc_count": doors.get("arc_count", 0),
         "wall_line_reading": {"stroke_pt": round(weight, 3), "source_wall_layers_only": wall_paths is not None,
                               "swings_closed": closed, "swings_closed_at_default": first_closed},
-        "abstained_arcs": _what_they_are(abstained, arcs, drawings, mm_per_pt),
+        "abstained_arcs": _accounted_for(_what_they_are(abstained, arcs, drawings, mm_per_pt), openings, arcs, drawings, [*words, *tag_words], mm_per_pt),
         "not_covered": ["cavity_sliders_without_gap"],
         "one_record_per_gap": True,
         "review_only": True, "quantity_authorized": False, "commercial_publishable": False,
