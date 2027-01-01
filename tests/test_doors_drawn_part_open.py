@@ -50,3 +50,16 @@ def test_it_draws_no_line_for_the_room_tracer():
 
     (arc,) = find_swing_arcs(part_open(), MM)
     assert arc.part_open and _swing_doorway_chords(part_open(), MM) == []
+
+
+def test_a_small_one_in_no_wall_is_a_cupboard_or_a_shower_and_a_room_sized_one_is_still_reported():
+    from dataclasses import replace
+
+    from pb_residential_swings_not_doors import told_apart
+
+    (arc,) = find_swing_arcs(part_open(), MM)
+    drawn = part_open()
+    assert told_apart([arc], drawn, MM) == {}                                        # 920 wide: a door the plan draws and nothing placed
+    small = MM * 700.0 / 920.0                                                       # the same drawing at the scale that makes it 700
+    assert told_apart([arc], drawn, small) == {0: "small_part_open_leaf"}
+    assert told_apart([replace(arc, part_open=False)], drawn, small) != {0: "small_part_open_leaf"}

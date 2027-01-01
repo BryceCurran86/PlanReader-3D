@@ -16,6 +16,7 @@ SQUARE = 0.05                    # rise over run, for lines taken as level with 
 SIDE_OFF_THE_HINGE_MM = 70.0
 SCREEN_GLASS_MM = 15.0           # each way's swing can be drawn from its own side of the glass
 SMALL_LEAF_MM = 700.0
+SMALL_PART_OPEN_MM = 705.0       # a room's door is 720 or more; drawing rounds a 700 leaf up or down a little
 DASHED_LEAF = 0.3                # a dashed leaf is a good part gaps; the cupboard behind it is what proves it
 LEAF_MM = 60.0                   # a leaf is drawn on the hinge, or its own thickness off it
 
@@ -101,7 +102,7 @@ def _cupboard(lines, hinge, way, leaf_mm: float, open_side: float, mm: float) ->
 
 
 def told_apart(arcs: Sequence[Any], drawings: Sequence[Mapping[str, Any]], mm_per_pt: float) -> dict[int, str]:
-    """By place in ``arcs``: "cupboard_door", "pivot_screen", or "no_leaf_drawn" for a curve that is no door at all."""
+    """By place in ``arcs``: "cupboard_door", "pivot_screen", "small_part_open_leaf" (one or the other), or "no_leaf_drawn" for a curve that is no door at all."""
     if not arcs:
         return {}
     solid, every = _lines(drawings), _lines(drawings, dashed=True)
@@ -110,7 +111,7 @@ def told_apart(arcs: Sequence[Any], drawings: Sequence[Mapping[str, Any]], mm_pe
         leaf = a.radius_pt * mm_per_pt
         ways = [((e[0] - a.centre[0]) / a.radius_pt, (e[1] - a.centre[1]) / a.radius_pt) for e in (a.start, a.end)]
         square, small = [_squared(w) for w in ways], leaf <= SMALL_LEAF_MM
-        if not any(_leaf_drawn(every, a.centre, w, leaf, mm_per_pt) for w in (*ways, *(square if small else ()))):
+        if not getattr(a, "part_open", False) and not any(_leaf_drawn(every, a.centre, w, leaf, mm_per_pt) for w in (*ways, *(square if small else ()))):
             out[k] = "no_leaf_drawn"
         elif leaf <= CUPBOARD_LEAF_MM and any(                    # a doorway is open where its leaf shuts: the one line there is the leaf itself
                 _leaf_drawn(every, a.centre, o, leaf, mm_per_pt, DASHED_LEAF if small else 0.5) and _cupboard(solid, a.centre, way, leaf, -(o[0]) * way[1] + o[1] * way[0], mm_per_pt)
@@ -134,6 +135,9 @@ def told_apart(arcs: Sequence[Any], drawings: Sequence[Mapping[str, Any]], mm_pe
                 if abs(a.radius_pt - b.radius_pt) <= 0.03 * b.radius_pt and dx * mm_per_pt <= 30.0 and dy <= 2.15 * b.radius_pt:
                     out[k], grown = "cupboard_door", True
                     break
+    for k, a in enumerate(arcs):
+        if k not in out and getattr(a, "part_open", False) and a.radius_pt * mm_per_pt <= SMALL_PART_OPEN_MM:
+            out[k] = "small_part_open_leaf"      # too narrow for a room, in no wall, standing ajar: a kitchen cupboard's or a shower's
     return out
 
 

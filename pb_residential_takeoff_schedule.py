@@ -244,7 +244,7 @@ MOST_LEFT_OUT, MOST_LEFT_OUT_SHARE = 2, 0.125
 
 
 def _swings_not_placed(audit: Mapping[str, Any] | None) -> list[Mapping[str, Any]]:
-    return [a for a in (audit or {}).get("abstained_arcs") or () if a.get("reason") not in ("wall_gap_claimed_twice", "cupboard_door", "no_leaf_drawn", "pivot_screen", "shower_screen")]
+    return [a for a in (audit or {}).get("abstained_arcs") or () if a.get("reason") not in ("wall_gap_claimed_twice", "cupboard_door", "no_leaf_drawn", "pivot_screen", "small_part_open_leaf", "shower_screen")]
 
 
 def rooms_with_a_door_not_placed(audit: Mapping[str, Any] | None, regions: Sequence[Mapping[str, Any]], mm_per_pt: float) -> list[str]:
