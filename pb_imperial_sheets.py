@@ -75,7 +75,8 @@ def scale_ratio(text: str) -> Optional[int]:
 
 
 def _is_a_callout(text: str) -> bool:
-    return bool(re.fullmatch(r"[^\w\[]*(?:\(\d\)\s*)?" + _CALLOUT_RE.pattern + r"\W*", plain(text).strip(), re.IGNORECASE))
+    # two windows side by side have their sizes on one line: "2646 SH 2646 SH"
+    return bool(re.fullmatch(r"[^\w\[]*(?:\(\d\)\s*)?(?:" + _CALLOUT_RE.pattern + r"\W*){1,3}", plain(text).strip(), re.IGNORECASE))
 
 
 def in_millimetres(text: str, *, callouts: bool = True) -> str:
@@ -268,7 +269,7 @@ def sheets_in_millimetres(payload: bytes, country: Optional[str] = None) -> tupl
     import fitz
 
     from pb_overseas_room_names import known_name
-    from pb_plan_drawn_twice_on_a_sheet import names_onto_the_plan_with_sizes
+    from pb_plan_drawn_twice_on_a_sheet import sizes_onto_the_named_plan
 
     changed: dict[int, dict[str, int]] = {}
     with fitz.open(stream=payload, filetype="pdf") as doc:
@@ -291,7 +292,7 @@ def sheets_in_millimetres(payload: bytes, country: Optional[str] = None) -> tupl
             changed[page.number] = {"sizes_written_in_mm": len(again) - len(names)}
             if names:
                 changed[page.number]["room_names"] = {names[id(line)]: " ".join(line["text"].split()).upper() for line, _new in again if id(line) in names}
-            if page.number in in_feet and names_onto_the_plan_with_sizes(page, _lines(page), _is_a_room, _write):
+            if page.number in in_feet and sizes_onto_the_named_plan(page, _lines(page), _is_a_room, _write):
                 changed[page.number]["plan_drawn_twice"] = True
         return (doc.tobytes(garbage=3, deflate=True), changed) if changed else (payload, changed)
 

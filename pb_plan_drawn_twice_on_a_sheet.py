@@ -1,8 +1,9 @@
 """An American sheet often draws one floor plan twice, side by side: one with the sizes on it, one with the room names.
 
-Read as they stand, the house is measured twice, once with no names and once with no sizes. Here the names are put on the plan with the
-sizes, at the same spot in each room, and the second drawing is taken off the temporary copy. Nothing happens unless the linework of the
-two is the same: the walls of one, moved across the sheet, fall on the walls of the other.
+Read as they stand, the house is measured twice, once with no names and once with no sizes. Here the door and window sizes are put on the
+named plan, each at its own opening, and the plan they came from is taken off the temporary copy: its dimension lines run through the
+rooms. Nothing happens unless the linework of the two is the same (the walls of one, moved across the sheet, fall on the walls of the
+other) and the dimensions about to go have shown that the scale printed on the sheet is right.
 """
 from __future__ import annotations
 
@@ -18,7 +19,11 @@ _WITH_NAMES_RE = re.compile(r"(?:(?:PROPOSED|NEW|GROUND|MAIN|FIRST|SECOND|UPPER|
 SHORTEST_PT, GRID_PT = 12.0, 0.5
 FEWEST_THE_SAME = 25                   # strokes that fall on each other
 SAME_SHARE = 0.55                      # of the strokes of the named plan, which has furniture besides its walls
-ROUND_IT_PT = 30.0                     # door swings and steps outside the walls
+ROUND_IT_PT = 40.0                     # sizes, door swings and steps outside the walls
+A_GAP_PT, FURTHEST_PT = 20.0, 240.0    # dimension lines stand in rows round the plan
+LINE_ENDS_PT = 8.0                     # a pointed line end counts as ink past the end of its line
+_AN_OPENING_RE = re.compile(r"(?:\d{3,4}x\d{3,4}(?: [A-Z/.]{1,8})? ?){1,3}|[WD]-?\d{1,3}[A-Z]?")
+_PRINTED_SCALE_RE = re.compile(r"\b1:(\d{2,3})\b")
 
 
 def _strokes(drawings: Sequence[Mapping[str, Any]]) -> list[Box]:
@@ -66,53 +71,78 @@ def _middle_in(box: Sequence[float], part: Box) -> bool:
     return part[0] <= (box[0] + box[2]) / 2 <= part[2] and part[1] <= (box[1] + box[3]) / 2 <= part[3]
 
 
-def names_onto_the_plan_with_sizes(page: Any, lines: Sequence[dict[str, Any]], is_room: Callable[[str], bool],
-                                   write: Callable[[Any, dict[str, Any], str], None]) -> Optional[dict[str, Any]]:
-    """Put the named plan's lettering on the plan with sizes and take the named plan off ``page``. None, and nothing touched, if there are not two."""
+def _with_its_dimensions(plan: Box, inked: Sequence[Sequence[float]], keep: Box) -> Box:
+    """The plan's box grown over the rows of dimensions round it, never on to the plan that stays."""
+    most = (plan[0] - FURTHEST_PT, plan[1] - FURTHEST_PT, plan[2] + FURTHEST_PT, plan[3] + FURTHEST_PT)
+    meets = lambda a, b, g=0.0: a[0] - g < b[2] and a[2] + g > b[0] and a[1] - g < b[3] and a[3] + g > b[1]
+    box, left = plan, [b for b in inked if most[0] <= b[0] and most[1] <= b[1] and b[2] <= most[2] and b[3] <= most[3]]
+    while True:
+        new, rest = box, []
+        for b in left:
+            grown = (min(new[0], b[0]), min(new[1], b[1]), max(new[2], b[2]), max(new[3], b[3]))
+            if meets(new, b, A_GAP_PT) and not meets(grown, keep):
+                new = grown
+            else:
+                rest.append(b)
+        if new == box:
+            return box
+        box, left = new, rest
+
+
+def sizes_onto_the_named_plan(page: Any, lines: Sequence[dict[str, Any]], is_room: Callable[[str], bool],
+                              write: Callable[[Any, dict[str, Any], str], None]) -> Optional[dict[str, Any]]:
+    """Put the door and window sizes of the dimensioned plan on the named one and take the dimensioned plan off ``page``.
+
+    None, and nothing touched, if there are not two of the same plan, or the scale is not both printed and borne out by the dimensions."""
     import fitz
 
-    said = [(" ".join(line["text"].upper().split()), line) for line in lines]
-    sized = [line["bbox"] for text, line in said if _WITH_SIZES_RE.fullmatch(text)]
-    named = [line["bbox"] for text, line in said if _WITH_NAMES_RE.fullmatch(text)]
+    from pb_residential_scale_chains import TOLERANCE, scale_from_chains
+
+    said = [(" ".join(line["text"].split()), line) for line in lines]
+    sized = [line["bbox"] for text, line in said if _WITH_SIZES_RE.fullmatch(text.upper())]
+    named = [line["bbox"] for text, line in said if _WITH_NAMES_RE.fullmatch(text.upper())]
     if len(sized) != 1 or len(named) != 1:
         return None
-    rooms = [line["bbox"] for text, line in said if is_room(text)]
+    rooms = [line["bbox"] for text, line in said if is_room(text.upper())]
     if len(rooms) < 3:
         return None
-    strokes = _strokes(page.get_drawings())
+    drawings = page.get_drawings()
+    strokes = _strokes(drawings)
     # the named plan is the linework round the room names, wherever its title stands
     reach = _round(rooms)
-    wide, high = max(reach[2] - reach[0], reach[3] - reach[1]), max(reach[2] - reach[0], reach[3] - reach[1])
-    here = (reach[0] - wide, reach[1] - high, reach[2] + wide, reach[3] + high)
-    near = [s for s in strokes if here[0] <= s[0] and here[1] <= s[1] and s[2] <= here[2] and s[3] <= here[3]]
+    far = max(reach[2] - reach[0], reach[3] - reach[1])
+    near = [s for s in strokes if reach[0] - far <= s[0] and reach[1] - far <= s[1] and s[2] <= reach[2] + far and s[3] <= reach[3] + far]
     found = _the_move(near, strokes, (reach[2] - reach[0], reach[3] - reach[1]))
     if found is None:
         return None
     dx, dy, same = found
     plan = _round(same)
-    inside = [s for s in near if _middle_in(s, plan)]
     other = (plan[0] + dx, plan[1] + dy, plan[2] + dx, plan[3] + dy)
     apart = other[2] <= plan[0] or other[0] >= plan[2] or other[3] <= plan[1] or other[1] >= plan[3]
-    if (not apart or len(same) < SAME_SHARE * len(inside) or not all(_middle_in(r, plan) for r in rooms)
-            or any(is_room(text) and _middle_in(line["bbox"], other) for text, line in said)):
+    if (not apart or len(same) < SAME_SHARE * len([s for s in near if _middle_in(s, plan)]) or not all(_middle_in(r, plan) for r in rooms)):
         return None
-    there = {(text, round((b[0] + b[2]) / 2), round((b[1] + b[3]) / 2)) for text, line in said for b in (line["bbox"],) if _middle_in(b, other)}
+    scale = scale_from_chains([(str(w[4]), tuple(w[:4])) for w in page.get_text("words")], drawings)
+    printed = {int(m.group(1)) for text, _line in said for m in _PRINTED_SCALE_RE.finditer(text)}
+    if scale is None or not any(abs(scale["mm_per_pt"] / (25.4 / 72.0 * n) - 1.0) <= TOLERANCE for n in printed):
+        return None
+
+    round_it = (other[0] - ROUND_IT_PT, other[1] - ROUND_IT_PT, other[2] + ROUND_IT_PT, other[3] + ROUND_IT_PT)
+    there = [(text, (b[0] + b[2]) / 2 + dx, (b[1] + b[3]) / 2 + dy) for text, line in said for b in (line["bbox"],)]
 
     def already(text: str, b: Sequence[float]) -> bool:
-        x, y = (b[0] + b[2]) / 2 + dx, (b[1] + b[3]) / 2 + dy
+        x, y = (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
         return any(text == t and abs(x - u) <= ROUND_IT_PT and abs(y - v) <= ROUND_IT_PT for t, u, v in there)
 
-    moved = [line for text, line in said if _middle_in(line["bbox"], plan) and re.search(r"[A-Z]{2}", text) and not already(text, line["bbox"])]
-    off = fitz.Rect(plan[0] - ROUND_IT_PT, plan[1] - ROUND_IT_PT, plan[2] + ROUND_IT_PT, plan[3] + ROUND_IT_PT)
-    if off.intersects(fitz.Rect(*other)):
-        off = fitz.Rect(*plan)
-    page.add_redact_annot(off, fill=False, cross_out=False)
-    page.add_redact_annot(fitz.Rect(*named[0]), fill=False, cross_out=False)          # its title names nothing now
+    moved = [(text, line) for text, line in said if _AN_OPENING_RE.fullmatch(text) and _middle_in(line["bbox"], round_it) and not already(text, line["bbox"])]
+    inked = [tuple(d["rect"]) for d in drawings if d.get("rect") is not None] + [line["bbox"] for _text, line in said]
+    off = _with_its_dimensions(other, inked, (plan[0] - ROUND_IT_PT, plan[1] - ROUND_IT_PT, plan[2] + ROUND_IT_PT, plan[3] + ROUND_IT_PT))
+    page.add_redact_annot(fitz.Rect(*off) + (-LINE_ENDS_PT, -LINE_ENDS_PT, LINE_ENDS_PT, LINE_ENDS_PT), fill=False, cross_out=False)
+    page.add_redact_annot(fitz.Rect(*sized[0]), fill=False, cross_out=False)          # its title names nothing now
     page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE, graphics=fitz.PDF_REDACT_LINE_ART_REMOVE_IF_COVERED)
-    for line in moved:
+    for text, line in moved:
         x0, y0, x1, y1 = line["bbox"]
-        write(page, {**line, "bbox": (x0 + dx, y0 + dy, x1 + dx, y1 + dy)}, line["text"].strip())
-    return {"moved_by_pt": (dx, dy), "strokes_the_same": len(same), "words_moved": len(moved)}
+        write(page, {**line, "bbox": (x0 - dx, y0 - dy, x1 - dx, y1 - dy)}, text)
+    return {"moved_by_pt": (-dx, -dy), "strokes_the_same": len(same), "sizes_moved": len(moved), "scale_by_its_dimensions": round(scale["mm_per_pt"], 5)}
 
 
-__all__ = ["names_onto_the_plan_with_sizes"]
+__all__ = ["sizes_onto_the_named_plan"]
