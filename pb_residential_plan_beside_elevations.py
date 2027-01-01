@@ -66,7 +66,8 @@ def plan_part_of_sheet(page: Any, tokens: Sequence[Mapping[str, Any]], drawings:
         if b[2] - b[0] < FRAME_SHARE * wide and b[3] - b[1] < FRAME_SHARE * high:       # the sheet's own border and title block rules
             inked.append(b)
     drawn = list(inked)
-    inked += [_on_sheet(t["bbox"], turn) for t in tokens]
+    # a line of a note runs over the gap between two drawings; a title, tag or size stands with its own
+    inked += [_on_sheet(t["bbox"], turn) for t in tokens if len(" ".join(str(t["text"]).split())) <= LONGEST_TITLE]
     kept = [0.0, 0.0, wide, high]
     while others:
         cut = _widest_cut(kept, plans, rooms, others, inked, drawn)
