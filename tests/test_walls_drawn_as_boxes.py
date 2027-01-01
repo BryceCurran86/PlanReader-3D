@@ -86,4 +86,6 @@ def test_a_pier_between_two_windows_is_no_window():
     assert left(((30, 100, 90, 101.8), grey)) == ["open"]
     assert left(((30, 100, 90, 101.8), grey), ((50, 99, 70, 103), white)) == ["glazed", "open"]      # covered where the window stands
     assert left(((30, 100, 90, 100.4), grey)) == ["glazed", "open"]                                  # a frame line, not a wall
+    lines = [((30, y, 90, y + 0.25), (0, 0, 0)) for y in (100.0, 100.6, 101.2, 101.8)]
+    assert left(*lines) == ["glazed", "open"]                                                         # the close lines of a window frame
     assert left(((30, 100, 90, 104), (0.6, 0.8, 1.0))) == ["glazed", "open"]                          # glass shown in blue

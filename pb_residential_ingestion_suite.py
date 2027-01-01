@@ -2177,9 +2177,11 @@ def trace_outlined_vector_floor_plan(
         widths_by_tag = scheduled_widths(str(pdf_path), Path(pdf_path).stat().st_mtime)
         def _openings_in(ink):
             ink = cut_at_openings if cut_at_openings is not None and ink is drw else ink
-            return less_the_piers(detect_drawn_plan_openings(
-                boxed_walls_as_lines(ink, mm_per_pt), mm_per_pt=mm_per_pt, words=ocr_words, region_of_interest=(bx0, by0, bx1, by1), tag_words=page_text(page, "words") or (), scheduled_widths=widths_by_tag,
-                solid_walls=_solid_wall_fill_polygons(drw, mm_per_pt, drw_w, drw_h, max_lum=wall_tone)), page, mm_per_pt)
+            opened = boxed_walls_as_lines(ink, mm_per_pt)
+            found = detect_drawn_plan_openings(
+                opened, mm_per_pt=mm_per_pt, words=ocr_words, region_of_interest=(bx0, by0, bx1, by1), tag_words=page_text(page, "words") or (), scheduled_widths=widths_by_tag,
+                solid_walls=_solid_wall_fill_polygons(drw, mm_per_pt, drw_w, drw_h, max_lum=wall_tone))
+            return less_the_piers(found, page, mm_per_pt) if opened is not ink else found
 
         drawn_openings = _openings_in(drw)
         if wall_tone > SOLID_WALL_FILL_MAX_LUM:

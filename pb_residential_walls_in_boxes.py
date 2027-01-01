@@ -90,7 +90,8 @@ def boxed_walls_as_lines(drawings: Sequence[Mapping[str, Any]], mm_per_pt: float
     return out if changed else drawings
 
 
-LEAF_OF_WALL_MM, PIXELS_IN_A_LEAF = 60.0, 6
+# fine enough that the three close lines of a window frame stay three lines and not one dark band
+LEAF_OF_WALL_MM, PIXELS_IN_A_LEAF = 60.0, 24
 WALL_TONE = 200
 
 
@@ -102,7 +103,7 @@ def less_the_piers(found: Mapping[str, Any], page: Any, mm_per_pt: float | None)
     import numpy as np
 
     rows = found.get("openings") or []
-    glazed = [o for o in rows if o.get("gap_kind") == "glazed" and len(o.get("bounds_pdf_pts") or ()) == 4]
+    glazed = [o for o in rows if o.get("gap_kind") == "glazed" and len(o.get("bounds_pdf_pts") or ()) == 4]      # only asked of a sheet whose boxed walls were opened
     if not glazed or not mm_per_pt or mm_per_pt <= 0:
         return dict(found)
     zoom = PIXELS_IN_A_LEAF * mm_per_pt / LEAF_OF_WALL_MM
@@ -120,7 +121,7 @@ def less_the_piers(found: Mapping[str, Any], page: Any, mm_per_pt: float | None)
             for dark in solid[:, int(share * solid.shape[1])]:
                 run = run + 1 if dark else 0
                 best = max(best, run)
-            if best < PIXELS_IN_A_LEAF - 1:
+            if best < 0.9 * PIXELS_IN_A_LEAF:
                 return False
         return True
 

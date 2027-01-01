@@ -49,8 +49,10 @@ def garage_door_names(words: Sequence[Sequence[Any]]) -> list[tuple[str, float, 
                 under = [(t, b1) for t, a0, b0, a1, b1 in rows if re.fullmatch(r"\d{1,2}", t) and abs((a0 + a1) - (x0 + x1)) <= high and -0.6 * high <= b0 - y1 <= 1.2 * high]
                 if len(under) == 1:
                     out.append((f"GD{under[0][0]}", (x0 + x1) / 2, (y0 + under[0][1]) / 2))
-    # a house has a garage door or two; GD01 to GD18 are its glass doors
-    if len({int(n) for t, *_ in out if (n := re.sub(r"\D", "", t)) and t.startswith("GD")}) > MOST_GARAGE_TAGS:
+    # a house has a garage door or two, and GD01 to GD18 are its glass doors; a row of townhouses has two at most to each garage it names
+    garages = sum(t in ("GARAGE", "GARAGES", "CARPORT") and not any(a.startswith("DOOR") and abs(b0 - y0) <= y1 - y0 and -1 <= a0 - x1 <= 2 * (y1 - y0)
+                                                                    for a, a0, b0, a1, b1 in rows) for t, x0, y0, x1, y1 in rows)
+    if len({int(n) for t, *_ in out if (n := re.sub(r"\D", "", t)) and t.startswith("GD")}) > max(MOST_GARAGE_TAGS, 2 * garages):
         out = [n for n in out if not re.match(r"GD\s*-?\s*\d", n[0])]
     return out
 

@@ -67,3 +67,12 @@ def test_a_door_found_twice_by_notes_on_both_lines_is_still_kept_once():
     segs = [*jambs(100, 243, 200), *jambs(100, 243, 290, thick=4.0)]
     for names in ([("RD02", 170.0, 203.0), ("RD02", 170.0, 285.0)], [("RD02", 170.0, 285.0), ("RD02", 170.0, 203.0)], [("RD02", 170.0, 203.0), ("RD02", 170.0, 292.0)]):
         assert len(garage_doors_between_jambs(segs, names, mm_per_pt=MM)) == 1
+
+
+def test_a_row_of_townhouses_keeps_its_garage_tags_and_a_house_of_glass_doors_does_not():
+    tags = [(100 * k, 100, 100 * k + 20, 106, f"GD0{k}") for k in range(1, 7)]
+    garages = [(100 * k, 60, 100 * k + 30, 66, "GARAGE") for k in range(1, 7)]
+    assert [n[0] for n in garage_door_names([*tags, *garages])] == [f"GD0{k}" for k in range(1, 7)]
+    assert garage_door_names([*tags, garages[0]]) == []
+    notes = [w for x0, y0, x1, y1, t in garages for w in ((x0, y0, x1, y1, t), (x1 + 3, y0, x1 + 25, y1, "DOOR"))]
+    assert not [n for n in garage_door_names([*tags, *notes]) if n[0].startswith("GD")]      # a garage door note is not another garage
