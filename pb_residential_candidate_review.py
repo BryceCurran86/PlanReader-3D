@@ -141,7 +141,8 @@ def _bind_native_room_labels_to_unclassified_regions(
     out: list[dict[str, Any]] = []
     for reg in regions:
         row = dict(reg)
-        if row.get("role") != "unclassified_enclosed_region":
+        # a lift shaft or planter left over beside a paved deck stays in no total, whatever is lettered in it
+        if row.get("role") != "unclassified_enclosed_region" or row.get("room_basis") == "left_beside_paving":
             out.append(row)
             continue
         poly = _polygon_from_region(row)

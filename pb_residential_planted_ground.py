@@ -196,3 +196,101 @@ def spaces_parted_at_their_doors(regions: Iterable[Mapping[str, Any]], openings:
             done.append({**_with_shape(r, g, m2), "region_id": r["region_id"] if k == 0 else f"{r['region_id']}-past-door-{k}",
                          "display_name": named, "labels": said, "room_basis": "parted_at_a_shut_door"})
     return done
+
+
+NO_NAME_LOBBY = "LOBBY (no name on plan)"
+FINEST_PAVING_MM, COARSEST_PAVING_MM = 150.0, 1300.0
+FEWEST_LINES = 4
+
+
+def _paved_patches(shape, drawings: Sequence[Mapping[str, Any]], mm_per_pt: float) -> list[tuple[Any, float]]:
+    """Every patch inside a space drawn with an even square grid, with the size of its squares. Two grids of another pen or size are two patches."""
+    from statistics import median
+
+    from shapely.geometry import LineString, box
+    from shapely.ops import unary_union
+
+    pens: dict[Any, dict[str, list[tuple[float, float, float]]]] = {}
+    x0, y0, x1, y1 = shape.bounds
+    for d in drawings:
+        r = d["rect"]
+        if not d.get("color") or "s" not in str(d.get("type")) or str(d.get("dashes") or "[] 0") != "[] 0" or r.x1 < x0 or r.x0 > x1 or r.y1 < y0 or r.y0 > y1:
+            continue
+        for item in d["items"]:
+            if item[0] != "l":
+                continue
+            a, b = item[1], item[2]
+            level = abs(a.y - b.y) < 0.1
+            if level == (abs(a.x - b.x) < 0.1):
+                continue
+            inside = LineString([(a.x, a.y), (b.x, b.y)]).intersection(shape)
+            for part in getattr(inside, "geoms", [inside]):
+                if part.length * mm_per_pt >= 2 * FINEST_PAVING_MM:
+                    px0, py0, px1, py1 = part.bounds
+                    pen = (tuple(round(c, 2) for c in d["color"]), round(d.get("width") or 0.0, 2))
+                    pens.setdefault(pen, {"level": [], "upright": []})["level" if level else "upright"].append((py0, px0, px1) if level else (px0, py0, py1))
+    out = []
+    for lines in pens.values():
+        strips, sizes = [], []
+        for way in ("level", "upright"):
+            runs, gaps = sorted(set(lines[way])), {}
+            for i, (at, lo, hi) in enumerate(runs):
+                beside = next((a - at for a, l, h in runs[i + 1:] if a - at > 0.5 and min(hi, h) - max(lo, l) > 0.5 * min(hi - lo, h - l)), None)
+                if beside is not None and FINEST_PAVING_MM <= beside * mm_per_pt <= COARSEST_PAVING_MM:
+                    gaps[i] = beside
+            if len(gaps) < FEWEST_LINES - 1:
+                break
+            # the edge of a paving is often drawn with its own pen, so the squares are the spacing that comes up most
+            even = max(([g for g in gaps.values() if abs(g - each) <= 0.06 * each] for each in gaps.values()), key=len)
+            size = median(even)
+            if len(even) < FEWEST_LINES - 1 or len(even) < 0.4 * len(gaps):
+                break
+            half = 1.02 * size          # the last line may stand a whole square from the edge; the lines across it say where that is
+            strips.append(unary_union([box(lo, at - half, hi, at + half) if way == "level" else box(at - half, lo, at + half, hi) for at, lo, hi in runs]))
+            sizes.append(size)
+        if len(strips) == 2 and abs(sizes[0] - sizes[1]) <= 0.1 * max(sizes):
+            narrow = 200.0 / mm_per_pt
+            patch = strips[0].intersection(strips[1]).intersection(shape).buffer(-narrow, join_style=2).buffer(narrow, join_style=2).intersection(shape)
+            out += [(g, sizes[0] * mm_per_pt) for g in _pieces(patch)]
+    return out
+
+
+def decks_by_their_own_paving(regions: Iterable[Mapping[str, Any]], drawings: Sequence[Mapping[str, Any]], names: Iterable[Sequence[Any]],
+                              openings: Iterable[Mapping[str, Any]], *, mm_per_pt: float) -> list[dict[str, Any]]:
+    """A deck read together with the lobby is the patch of its own paving round its name.
+
+    Another paving that several doors open on to is the lobby, floor indoors. What is left has no paving and no name, so it is in no total."""
+    from shapely.geometry import LineString, Point, Polygon
+
+    m2 = (mm_per_pt / 1000.0) ** 2 if mm_per_pt else 0.0
+    said = [(str(n[0]).strip().upper(), Point(float(n[1]), float(n[2]))) for n in names]
+    doors = [LineString(o["closed_line_pdf_pts"]) for o in openings if o.get("opening_category") == "door" and len(o.get("closed_line_pdf_pts") or ()) == 2]
+    done: list[dict[str, Any]] = []
+    for r in (dict(r) for r in regions):
+        if not r.get("more_than_the_deck") or not m2:
+            done.append(r)
+            continue
+        shape = Polygon(r["polygon_pdf_pts"], [h for h in r.get("interior_hole_rings_pdf_pts") or () if len(h) > 2]).buffer(0)
+        name = str(r.get("display_name") or "").strip().upper()
+        here = [at for text, at in said if text == name and shape.covers(at)]
+        patches = _paved_patches(shape, drawings, mm_per_pt)
+        decks = [g for g, _size in patches if any(g.covers(at) for at in here) and MIN_DECK_M2 <= g.area * m2 <= 0.5 * shape.area * m2]
+        if not here or len(decks) != len(here):
+            done.append(r)
+            continue
+        r.pop("more_than_the_deck")
+        left = shape
+        for k, g in enumerate(decks):
+            done.append({**_with_shape(r, g, m2), "region_id": r["region_id"] if k == 0 else f"{r['region_id']}-paved-{k + 1}", "room_basis": "its_own_paving"})
+            left = left.difference(g)
+        lobbies = [g for g, _size in patches if g not in decks and g.area * m2 >= 2 * MIN_PLANTED_M2 and sum(d.distance(g) * mm_per_pt <= 400.0 for d in doors) >= 2]
+        for k, g in enumerate(lobbies):
+            g = g.difference(decks[0].buffer(0.1))
+            if g.geom_type == "Polygon":
+                done.append({**_with_shape(r, g, m2), "region_id": f"{r['region_id']}-lobby-{k + 1}", "labels": ["LOBBY"], "display_name": NO_NAME_LOBBY, "room_basis": "its_own_paving"})
+                left = left.difference(g)
+        half = NARROWEST_MM / 2.0 / mm_per_pt
+        for k, g in enumerate(g for g in _pieces(left.buffer(-half, join_style=2).buffer(half, join_style=2)) if g.area * m2 >= MIN_DECK_M2):
+            done.append({**_with_shape(r, g, m2), "region_id": f"{r['region_id']}-unnamed-{k + 1}", "labels": [], "role": "unclassified_enclosed_region",
+                         "display_name": f"Unpaved space beside {r['display_name']}", "room_basis": "left_beside_paving"})
+    return done
