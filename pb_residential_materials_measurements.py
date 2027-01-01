@@ -537,7 +537,8 @@ def compute_independent_residential_measurements(
         thresh_add_m2 = float(doorway_half_ext_m2.get(rid, 0.0))
         # nobody lays floor over the hole a stair comes up through, or where its treads stand; the ceiling runs over both
         stair_m2 = float(reg.get("open_stair_m2") or 0.0) + float(reg.get("stair_left_out_m2") or 0.0)
-        traced_finished_floor_m2 = max(0.0, raw_area_m2 - stair_m2 - pb_deduct_m2 + floor_ext_m2 + thresh_add_m2)
+        water_m2 = float(reg.get("pool_m2") or 0.0)
+        traced_finished_floor_m2 = max(0.0, raw_area_m2 - stair_m2 - water_m2 - pb_deduct_m2 + floor_ext_m2 + thresh_add_m2)
         if isinstance(figured_area_val, (int, float)) and math.isfinite(figured_area_val) and figured_area_val > 0:
             finished_floor_m2 = max(0.0, float(figured_area_val) - (pb_deduct_m2 if figured_sizes_run_to_frame else 0.0))
             floor_basis = str(fig_info.get("basis") or "authenticated_figured_finished_dimensions")
@@ -569,6 +570,8 @@ def compute_independent_residential_measurements(
         shares = reg.get("finish_shares")
         if shares and set(shares) == set(finfo.get("all_detected_finishes") or ()):
             floor_row["finish_shares"] = dict(shares)
+        if water_m2:
+            floor_row["pool_left_out_m2"] = round(water_m2, 4)
         if stair_m2:
             floor_row["stair_left_out_m2"] = round(stair_m2, 4)
         if reg.get("primary_region_area_m2") is not None:

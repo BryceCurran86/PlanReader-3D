@@ -2446,6 +2446,8 @@ def trace_outlined_vector_floor_plan(
         from pb_residential_room_cells import closed_spaces_nobody_read
         regions = [*regions, *closed_spaces_nobody_read(closed_spaces, exterior_wall_envelope, regions, drawn_openings.get("openings") or (),
                                                         names_printed, native_words or ocr_words, mm_per_pt=mm_per_pt)]
+        from pb_residential_pool_room import pool_rooms_named
+        regions = pool_rooms_named(regions, [*native_words, *ocr_words], drw, exterior_wall_envelope, mm_per_pt=mm_per_pt)
         # a room's own number, read close up, names it before its doorways do
         from pb_residential_room_cells import open_plans_take_their_numbers, rooms_named_from_the_key
         regions = open_plans_take_their_numbers(regions, numbers_read)

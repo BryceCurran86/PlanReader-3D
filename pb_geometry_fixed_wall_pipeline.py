@@ -366,9 +366,14 @@ def storeys_of_the_set(reports,page_titles,payload):
     """Which storey each floor plan is and what stands on it, dwelling by dwelling where the set draws several."""
     storeys={}
     try:
-        from pb_residential_storey_footprints import (may_be_storeys_of_one_building, other_versions, plans_by_home, sheet_home, sheet_title_lines,
+        from pb_residential_storey_footprints import (may_be_storeys_of_one_building, other_versions, outbuilding_name, outbuildings, plans_by_home, sheet_home, sheet_title_lines,
                                                       stacked_storeys, storeys_by_their_outer_walls)
         plans=[r for r in reports if r.get('status')=='CANDIDATE' and r.get('regions')]
+        # a shed or pool house has its own roof and slab and stands on nothing of the house
+        apart=outbuildings({int(r['page_index']):page_titles.get(int(r['page_index'])) for r in plans})
+        for r in plans:
+            if int(r['page_index']) in apart: r['separate_building']=outbuilding_name(page_titles[int(r['page_index'])])
+        plans=[r for r in plans if int(r['page_index']) not in apart]
         # each dwelling of the set stands on its own, and so does another version of the same house
         groups=[[int(r['page_index']) for r in plans]]
         if len(plans)>1:
@@ -751,7 +756,7 @@ def _run_upright_geometry(pdf_path, *, expected_source_sha256=None, progress=lam
         pass
     try:
         from pb_residential_ingestion_suite import align_multistorey_levels
-        out_report['multistorey_alignment']=align_multistorey_levels([r for r in reports if not r.get('already_drawn_on')])
+        out_report['multistorey_alignment']=align_multistorey_levels([r for r in reports if not r.get('already_drawn_on') and not r.get('separate_building')])
     except Exception:
         pass
     return out_report
