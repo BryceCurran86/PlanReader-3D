@@ -90,3 +90,13 @@ def test_scales_that_cannot_be_are_ignored():
     with scales_given({0: 0.1, 1: 35.0}):
         assert scale_given(0) is None and scale_given(1) == 35.0
     assert scale_given(1) is None and math.isclose(25.4 / 72 * 100, 100 / PT)
+
+
+def test_a_brochures_small_plans_are_left_out_of_a_set_with_a_scale():
+    from pb_residential_scale_unprinted import sheets_to_leave_out
+
+    small = {"page_index": 2, "status": "CANDIDATE", "regions": [{}], "scale_set_by_dimensions": {"basis": "usual_door_width"}}
+    floor = {"page_index": 17, "status": "CANDIDATE", "regions": [{}]}
+    assert sheets_to_leave_out([small, floor]) == {2}
+    assert sheets_to_leave_out([small, {**small, "page_index": 3}]) == set(), "nothing better in the set: both are read, and held"
+    assert sheets_to_leave_out([small, {**floor, "status": "ABSTAINED"}]) == set()

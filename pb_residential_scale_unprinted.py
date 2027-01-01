@@ -63,6 +63,16 @@ def scale_from_the_doors(drawings: Sequence[Mapping[str, Any]], *, true_paper: b
     return {"mm_per_pt": round(mm_per_pt, 6), "printed_scale_ratio": None, "basis": "usual_door_width", "doors": len(best)}
 
 
+def sized_by_its_doors(page: Mapping[str, Any]) -> bool:
+    return (page.get("scale_set_by_dimensions") or {}).get("basis") == "usual_door_width"
+
+
+def sheets_to_leave_out(pages: Sequence[Mapping[str, Any]]) -> set[int]:
+    """Plans sized only by their doors in a set whose other plans have a scale: the small plans of a brochure or a cover, the same house over again."""
+    read = [p for p in pages if p.get("status") == "CANDIDATE" and p.get("regions")]
+    return {int(p["page_index"]) for p in read if sized_by_its_doors(p)} if any(not sized_by_its_doors(p) for p in read) else set()
+
+
 def width_on_the_sheet_pt(page: Mapping[str, Any]) -> Optional[float]:
     """How far the traced house reaches across its sheet, in points."""
     ring = (page.get("exterior_wall_envelope") or {}).get("outer_ring_pdf_pts") or ()
@@ -70,4 +80,4 @@ def width_on_the_sheet_pt(page: Mapping[str, Any]) -> Optional[float]:
     return max(across) - min(across) if len(across) >= 3 else None
 
 
-__all__ = ["scale_from_the_doors", "scale_given", "scales_given", "width_on_the_sheet_pt"]
+__all__ = ["scale_from_the_doors", "scale_given", "scales_given", "sheets_to_leave_out", "sized_by_its_doors", "width_on_the_sheet_pt"]

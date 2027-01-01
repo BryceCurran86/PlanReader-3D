@@ -344,7 +344,7 @@ def floor_plans_named(page_indices):
 
 def _run_registered_document(pdf_path, *, expected_source_sha256=None, progress=lambda stage:None):
     """A document of one sheet that names itself nothing is taken as the floor plan it was uploaded as."""
-    from pb_source_floor_plan_page_scope import FLOOR_PLAN, UNPROVEN
+    from pb_source_floor_plan_page_scope import UNPROVEN
     report=_run_document_as_filed(pdf_path,expected_source_sha256=expected_source_sha256,progress=progress)
     chosen=report['page_selection']
     if _PLANS_NAMED.get() or len(chosen)!=1 or chosen[0]['classification']!=UNPROVEN: return report
@@ -702,6 +702,15 @@ def _run_upright_geometry(pdf_path, *, expected_source_sha256=None, progress=lam
             reports.append(dict(page_index=d.page_index,status='ABSTAINED',reason=reason,stage_order=list(stages.raw),
                                 quantity_authorized=False,commercial_publishable=False,
                                 pipeline_receipt=stages.receipt(accepted=False,reason=reason)))
+    from pb_residential_scale_unprinted import sheets_to_leave_out
+    unsized=sheets_to_leave_out(reports)
+    for slot,d,stages,_result,_dimensions in awaiting_evidence:
+        if d.page_index in unsized:
+            reason='outlined_vector_scale_unauthenticated'
+            reports[slot]=dict(page_index=d.page_index,status='ABSTAINED',reason=reason,stage_order=list(stages.raw),
+                               quantity_authorized=False,commercial_publishable=False,
+                               pipeline_receipt=stages.receipt(accepted=False,reason=reason))
+    awaiting_evidence=[e for e in awaiting_evidence if e[1].page_index not in unsized]
     # Evidence waits until every storey is traced: a lower roof stops where the storey above stands on it.
     storeys=storeys_of_the_set(reports,{d.page_index:getattr(d,'title',None) for d in decisions},payload)
     for r in reports:                       # where each storey stands over the lowest, for the 3D model of the whole building
