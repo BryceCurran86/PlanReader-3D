@@ -280,13 +280,17 @@ def publish_workspace_to_local_vr(
     for old in ws_dir.glob("plan_picture_*.png"):                    # the last plan's
         old.unlink(missing_ok=True)
     m_copy.pop("planPicture", None)
+    laid = None
     if plan_picture and plan_picture[0]:
         from pb_plan_picture_for_the_editor import picture_url
 
         for name, png in plan_picture[1].items():
             (ws_dir / name).write_bytes(png)
-        m_copy["planPicture"] = {"storeys": [{**s, "url": picture_url(slug, s["page"])} for s in plan_picture[0]["storeys"]]}
-    (ws_dir / "review_scene.json").write_text(quantize_vr_payload(m_copy, decimals=3, strip_nulls=False), encoding="utf-8")
+        laid = {"storeys": [{**s, "url": picture_url(slug, s["page"])} for s in plan_picture[0]["storeys"]]}
+    scene = quantize_vr_payload(m_copy, decimals=3, strip_nulls=False)
+    if laid:                                     # the size of a dot is a few thousandths of a metre: rounded, the plan would not fit the house
+        scene = json.dumps({**json.loads(scene), "planPicture": laid}, separators=(",", ":"))
+    (ws_dir / "review_scene.json").write_text(scene, encoding="utf-8")
     (ws_dir / "editable_design_copy.json").write_text(quantize_vr_payload(d_copy, decimals=3, strip_nulls=False), encoding="utf-8")
     (ws_dir / PUBLISHED_DESIGN).unlink(missing_ok=True)
     if base_live_costing is not None:

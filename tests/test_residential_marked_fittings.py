@@ -139,3 +139,35 @@ def test_a_shower_by_its_name():
     assert not s.read(room)[0]["shower"]
     s.word("Shower", 950, 3000)
     assert s.read(room)[0]["shower"] == 1
+
+
+def pan(s, x, y):
+    """A cistern on the wall at y, with its pan before it."""
+    s.rect(x - 190, y, x + 190, y + 170)
+    s.page.draw_oval(fitz.Rect((x - 185) / MM, (y + 180) / MM, (x + 185) / MM, (y + 640) / MM), width=0.3)
+    for k in range(40):
+        s.line(100, 6000 + 9 * k, 130, 6000 + 9 * k)
+
+
+def test_a_room_with_no_name_is_a_bathroom_by_its_toilet():
+    s = Sheet()
+    room = s.room("ROOM (no name on plan)", 500, 500, 3000, 3000)
+    pan(s, 1500, 500)
+    kinds, got = s.read(room)
+    assert kinds["toilet"] == 1 and got[0]["room_name"] == "BATHROOM (toilet drawn)"
+
+
+def test_a_bin_with_its_letter_in_it_is_no_toilet():
+    s = Sheet()
+    room = s.room("ROOM (no name on plan)", 500, 500, 3000, 3000)
+    pan(s, 1500, 500)
+    s.word("R", 1500, 910)
+    assert not s.read(room)[0]["toilet"]
+
+
+def test_a_room_that_prints_kitchen_is_not_made_a_bathroom():
+    s = Sheet()
+    room = s.room("ROOM (no name on plan)", 500, 500, 3000, 3000)
+    pan(s, 1500, 500)
+    s.word("KITCHEN", 2200, 2200)
+    assert all(f["room_name"] != "BATHROOM (toilet drawn)" for f in s.read(room)[1])

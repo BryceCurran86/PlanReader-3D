@@ -62,5 +62,6 @@ def test_the_picture_is_kept_with_the_house_and_the_last_one_goes(tmp_path):
     folder = __import__("pathlib").Path(publish(plan_pictures(sheet(), REPORT, made))["workspace_dir"])
     row = json.loads((folder / "review_scene.json").read_text("utf8"))["planPicture"]["storeys"][0]
     assert (folder / "plan_picture_0.png").is_file() and row["url"] == f"/api/editor/workspaces/{folder.name}/plan-picture/0"
+    assert row["metresPerPx"] == plan_pictures(sheet(), REPORT, made)[0]["storeys"][0]["metresPerPx"]          # not rounded with the rest
     publish(None)
     assert not (folder / "plan_picture_0.png").exists() and "planPicture" not in json.loads((folder / "review_scene.json").read_text("utf8"))

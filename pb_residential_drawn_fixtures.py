@@ -912,7 +912,9 @@ def _baths(shapes, mm: float) -> list[tuple[float, float, float, float]]:
 
 def _pans_with_cisterns(shapes, plan: _Plan, mm: float) -> list[dict[str, Any]]:
     """A pan with its cistern behind it: a box as wide as the pan, its back to a wall."""
-    pans = [s for s in shapes if 270.0 <= s["short"] <= 480.0 and 330.0 <= s["long"] <= 640.0 and s["fills"] >= 0.68 and s["corners"] >= 6]
+    lettered = [Point(*q) for text, at in plan.named.items() if len(text) in (1, 2) and text != "WC" for q in at]         # a bin has its letter in it
+    pans = [s for s in shapes if 270.0 <= s["short"] <= 480.0 and 330.0 <= s["long"] <= 640.0 and s["fills"] >= 0.68 and s["corners"] >= 6
+            and not any(s["poly"].contains(q) for q in lettered)]
     boxes = [s for s in shapes if 90.0 <= s["short"] <= 290.0 and 300.0 <= s["long"] <= 560.0 and s["fills"] >= 0.8]
     out = []
     for c in boxes:
@@ -936,6 +938,8 @@ def _pans_with_cisterns(shapes, plan: _Plan, mm: float) -> list[dict[str, Any]]:
 
 
 UNNAMED_RE = re.compile(r"UNNAMED|UNLABELLED|NO NAME", re.IGNORECASE)
+BY_ITS_PAN = "BATHROOM (toilet drawn)"
+NOT_A_BATHROOM = re.compile(r"(?:KITCHEN|KIT|LIVING|DINING|MEALS|FAMILY|LOUNGE|BED|BEDROOM|STUDY|GARAGE|BIN|BINS|LAUNDRY|LDY|LDRY)")
 
 
 def _rooms_by_their_pans(rooms, shapes, plan: _Plan, mm: float):
@@ -944,9 +948,11 @@ def _rooms_by_their_pans(rooms, shapes, plan: _Plan, mm: float):
     if not bare:
         return rooms
     plan.rooms = [(f"BATHROOM {k}" if k in bare else n, p) for k, (n, p) in enumerate(rooms)]
+    other = [Point(*q) for text, at in plan.named.items() if NOT_A_BATHROOM.fullmatch(text) for q in at]
+    bare = [k for k in bare if not any(rooms[k][1].contains(q) for q in other)]
     with_pan = {plan.room_at(*t["c"]) for t in _pans_with_cisterns(shapes, plan, mm)}
     plan.rooms = rooms
-    return [("BATHROOM (toilet drawn)" if f"BATHROOM {k}" in with_pan and k in bare else n, p) for k, (n, p) in enumerate(rooms)]
+    return [(BY_ITS_PAN if f"BATHROOM {k}" in with_pan and k in bare else n, p) for k, (n, p) in enumerate(rooms)]
 
 
 def _pan_of(at, room, pans, plan: _Plan, mm: float, near: float) -> dict[str, Any] | None:
@@ -1027,6 +1033,8 @@ def drawn_fixtures(drawings: Sequence[Mapping[str, Any]], regions: Sequence[Mapp
     counted = drawn_toilets(drawings, regions, mm_per_pt=mm, words=words, page=page)
     for k, at in enumerate(counted.get("points_pdf_pts") or ()):
         here = plan.room_at(*at)
+        if here == BY_ITS_PAN:                  # named by a pan that is already counted: a door's swing or a basin is no second one
+            continue
         if any(math.dist(at, t["c"]) * mm <= 700.0 for t in toilets) or (k >= (counted.get("drawn") or 0) and any(plan.room_at(*t["c"]) == here for t in toilets)):
             continue
         if found := _pan_of(at, here, pan_shapes, plan, mm, 420.0 if k < (counted.get("drawn") or 0) else 4000.0):
