@@ -9,7 +9,7 @@ import pb_takeoff_studio_v1211 as studio_v1211
 def test_unwraps_real_planreader_wrapper_chain_to_original_core_page():
     calls = []
 
-    def core_model_page(workspace, session_api_key="", ai_provider="OpenAI"):
+    def core_model_page(workspace, session_api_key="", ai_provider="Google Gemini"):
         calls.append((workspace, session_api_key, ai_provider))
 
     app = SimpleNamespace(model_3d_page=core_model_page)

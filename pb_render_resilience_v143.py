@@ -122,7 +122,7 @@ def apply(app: Any) -> None:
     app._pb_render_resilience_v143_applied = True
     base_model_page = app.model_3d_page
 
-    def _model_page(workspace, session_api_key="", ai_provider="OpenAI"):
+    def _model_page(workspace, session_api_key="", ai_provider="Google Gemini"):
         with app.st.expander("Reliable 3D preview", expanded=True):
             panel(app, workspace)
         try:

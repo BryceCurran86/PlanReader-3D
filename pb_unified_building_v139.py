@@ -150,7 +150,7 @@ def apply(app:Any)->None:
     if getattr(app,"_pb_unified_building_v139_applied",False): return
     app._pb_unified_building_v139_applied=True
     base=app.model_3d_page
-    def _model(workspace,session_api_key="",ai_provider="OpenAI"):
+    def _model(workspace,session_api_key="",ai_provider="Google Gemini"):
         with app.st.expander("Unified reconstructed building",expanded=True): panel(app,workspace)
         return base(workspace,session_api_key,ai_provider)
     app.build_registered_walls_v139=lambda wid: build_registered_walls(app,int(wid))

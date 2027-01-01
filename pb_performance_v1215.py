@@ -282,7 +282,7 @@ def lazy_3d_model_page(
     core_page: Any,
     workspace: Dict[str, Any],
     session_api_key: str = "",
-    ai_provider: str = "OpenAI",
+    ai_provider: str = "Google Gemini",
 ) -> None:
     """Render only the selected heavy 3D tab on each Streamlit rerun."""
     workspace_id = int(workspace["id"])
@@ -379,7 +379,7 @@ def apply(app: Any) -> None:
         core_page = wrapper_v1214.unwrap_core_model_page(app.model_3d_page)
         app._pb_core_model_3d_page = core_page
 
-    def _v1215_model_page(workspace, session_api_key="", ai_provider="OpenAI"):
+    def _v1215_model_page(workspace, session_api_key="", ai_provider="Google Gemini"):
         return lazy_3d_model_page(
             app,
             core_page,

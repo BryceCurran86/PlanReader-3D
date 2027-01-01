@@ -4,7 +4,7 @@ Offline Plan Reader - No AI Required.
 Extracts text, dimensions, walls, and room data from construction plans
 using only PyMuPDF, PyMuPDF4LLM (OCR), and OpenCV.
 
-No OpenAI, no Gemini, no API keys needed.
+No AI, no API keys needed.
 
 Measurement pipeline:
     PDF geometry → page-space distance → calibrated drawing scale → real-world distance → metres
