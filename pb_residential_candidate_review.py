@@ -670,7 +670,8 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         total_ceiling_m2=(nine_trade_takeoff.get("measurements") or {}).get("total_ceiling_area_m2"),
         garage_ceiling_m2=garage_ceil_m2,
         external_wall_net_m2=wall_m_nt.get("external_wall_net_area_m2"),
-        gable_evidenced=bool((rd.get("gables") or {}).get("gable_evidenced")),
+        gable_evidenced=bool((rd.get("gables") or {}).get("gable_evidenced")) or (rd.get("roof_entered") or {}).get("shape")=="gable",
+        one_plane=(rd.get("roof_entered") or {}).get("shape") in ("skillion","flat"),
         roof_parts=rd.get("roof_pieces"),
     )
     wt_split = compute_wall_tiling_painting_and_cladding_split(

@@ -249,6 +249,7 @@ def extract_and_measure_roof_details_and_insulation(
     garage_ceiling_m2: float = 0.0,
     external_wall_net_m2: Optional[float] = None,
     gable_evidenced: bool = False,
+    one_plane: bool = False,
     roof_parts: Optional[Sequence[Mapping[str, Any]]] = None,
 ) -> dict[str, Any]:
     """Item #2: Roof ridge/hip/valley lengths, gable triangles (only when evidenced) & thermal insulation m²."""
@@ -285,7 +286,7 @@ def extract_and_measure_roof_details_and_insulation(
 
     scale_m = (float(mm_per_pt) / 1000.0) if (isinstance(mm_per_pt, (int, float)) and mm_per_pt > 0) else None
     polys = [p for r in regions if (p := _polygon_from_region(r)) is not None]
-    if scale_m and polys and isinstance(dominant_pitch_degrees, (int, float)) and 0 < dominant_pitch_degrees < 65:
+    if scale_m and polys and not one_plane and isinstance(dominant_pitch_degrees, (int, float)) and 0 < dominant_pitch_degrees < 65:       # a skillion or flat roof has no ridge
         env = unary_union(polys)
         x0, y0, x1, y1 = env.bounds
         span_x = (x1 - x0) * scale_m

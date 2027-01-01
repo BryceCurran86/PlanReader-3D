@@ -829,11 +829,16 @@ def _hipped_roofs(walls: Sequence[Mapping[str, Any]], levels: Sequence[str], pit
     for n, level in enumerate(levels):
         whole = unary_union([rings[n], *(patios if n == 0 else ())]).buffer(0.3, join_style=2).buffer(-0.3, join_style=2) if patios and n == 0 else rings[n]
         bare = whole if n + 1 == len(levels) else whole.difference(rings[n + 1].buffer(0.15, join_style=2))
-        for x0, z0, x1, z1 in _rectangles_over(bare.buffer(0)):
+        pieces = _rectangles_over(bare.buffer(0))
+        # one slope over the whole floor: every piece lies in the same plane, rising across the shorter way
+        low_x, low_z = (min(r[i] for r in pieces) for i in (0, 1)) if pieces else (0.0, 0.0)
+        one_way = bool(pieces) and max(r[2] for r in pieces) - low_x >= max(r[3] for r in pieces) - low_z
+        for x0, z0, x1, z1 in pieces:
             width, depth = x1 - x0 + 2 * eave_m, z1 - z0 + 2 * eave_m
+            rise = ((z0 - low_z) if one_way else (x0 - low_x)) * math.tan(math.radians(pitch_deg)) if kind == "skillion" else 0.0
             sections.append({"id": f"roof@north~{len(sections) + 1}", "levelId": level, "kind": kind, "x": round(x0 - eave_m, 3), "z": round(z0 - eave_m, 3),
-                             "y": round(plates[n] - drop + 0.05, 3), "width": round(width, 3), "depth": round(depth, 3), "pitch": round(pitch_deg, 2),
-                             "ridge": "x" if width >= depth else "z"})
+                             "y": round(plates[n] - drop + 0.05 + rise, 3), "width": round(width, 3), "depth": round(depth, 3), "pitch": round(pitch_deg, 2),
+                             "ridge": "x" if (one_way if kind == "skillion" else width >= depth) else "z"})
     return {**ROOF_TRIM, "sections": sections[:32]} if any(s["levelId"] == levels[-1] for s in sections) else None
 
 

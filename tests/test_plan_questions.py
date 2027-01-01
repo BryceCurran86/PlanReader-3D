@@ -107,3 +107,12 @@ def test_the_roof_in_3d_is_the_shape_that_was_answered(kind):
     walls = [{"levelId": "level-1", "start": list(a), "end": list(b), "heightM": 2.7, "assembly": {"sourceRole": "exterior"}} for a, b in zip(ring, ring[1:] + ring[:1])]
     sections = _hipped_roofs(walls, ["level-1"], 20.0, 0.5, kind=kind)["sections"]
     assert [s["kind"] for s in sections] == [kind] and (sections[0]["width"], sections[0]["depth"]) == (11.0, 9.0)
+
+
+def test_a_skillion_over_an_l_shaped_house_is_one_slope():
+    ring = [(0, 0), (16, 0), (16, 6), (7, 6), (7, 12), (0, 12)]
+    walls = [{"levelId": "level-1", "start": list(a), "end": list(b), "heightM": 2.7, "assembly": {"sourceRole": "exterior"}} for a, b in zip(ring, ring[1:] + ring[:1])]
+    sections = _hipped_roofs(walls, ["level-1"], 10.0, 0.0, kind="skillion")["sections"]
+    assert len(sections) > 1 and len({s["ridge"] for s in sections}) == 1
+    slope, run = 0.17632698, "z" if sections[0]["ridge"] == "x" else "x"
+    assert len({round(s["y"] - s[run] * slope, 2) for s in sections}) == 1           # all in the same plane

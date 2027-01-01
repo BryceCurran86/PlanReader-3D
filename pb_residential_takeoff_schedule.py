@@ -866,6 +866,8 @@ def build_takeoff_schedule(takeoff: Mapping[str, Any], *, regions: Sequence[Mapp
     add("downpipes", "Roof", "Downpipes", roof.get("downpipe_count"), "No.", ("Roofing",), status=ESTIMATE, note=(f"{roof.get('total_downpipe_drop_lm')} lm of drop. "
         if roof.get("total_downpipe_drop_lm") else "") + "One for each downpipe label" + (f" on PDF page {roof['downpipe_source_page']}" if roof.get("downpipe_source_page") else ""))
     gables = roof.get("gables") or {}
+    if (roof.get("roof_entered") or {}).get("shape") == "gable" and not _num(gables.get("gable_wall_area_m2")):
+        gables = {**gables, "gable_wall_area_m2": cap.get("gable_wall_area_m2")}
     parts = drawn.get("parts") or {}
     over_plate = (parts.get("gable_wall_m2") or 0.0) + (parts.get("high_wall_m2") or 0.0)
     from_the_plan = over_plate >= 0.5 and not _num(gables.get("gable_wall_area_m2"))
