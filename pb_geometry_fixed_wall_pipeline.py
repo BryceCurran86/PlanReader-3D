@@ -316,7 +316,7 @@ def _run_with_scans_as_lines(source,*,expected_source_sha256=None,progress=lambd
     if expected_source_sha256 is not None and expected_source_sha256!=digest: raise ValueError('registered_source_digest_mismatch')
     with TemporaryDirectory(prefix='scans-as-lines-') as folder:
         copy=Path(folder)/'redrawn.pdf'; copy.write_bytes(redrawn)
-        with pages_from_scans(drawn): report=_run_with_the_plan_on_its_own(copy,progress=progress)
+        with pages_from_scans(drawn,payload): report=_run_with_the_plan_on_its_own(copy,progress=progress)
     copy_digest=sha256(redrawn).hexdigest(); report=with_original_digest(report,copy_digest,digest)
     report['scans_redrawn']={'basis':'ink_of_the_picture_redrawn_as_lines','redrawn_copy_sha256':copy_digest,
                              'sheets':[{'page_index':n,**drawn[n]} for n in sorted(drawn)]}

@@ -981,14 +981,35 @@ def scans_redrawn(payload: bytes, ocr_engine: Any, *, progress=lambda stage: Non
 _FROM_SCANS: ContextVar[frozenset[int]] = ContextVar("pages_read_from_scans", default=frozenset())
 
 
+_PICTURES: ContextVar[bytes] = ContextVar("document_before_it_was_redrawn", default=b"")
+
+
 @contextmanager
-def pages_from_scans(indices: Iterable[int]):
-    """While a document with redrawn sheets is read: the sheets that were scans."""
-    token = _FROM_SCANS.set(frozenset(indices))
+def pages_from_scans(indices: Iterable[int], original: bytes = b""):
+    """While a document with redrawn sheets is read: the sheets that were scans, and the document as it was."""
+    token, before = _FROM_SCANS.set(frozenset(indices)), _PICTURES.set(original)
     try:
         yield
     finally:
         _FROM_SCANS.reset(token)
+        _PICTURES.reset(before)
+
+
+@contextmanager
+def picture_of(page: Any):
+    """The sheet with the plan's picture on it: the one scanned, for a sheet redrawn as lines; the tiles alone, for a plan laid down in tiles; else None."""
+    import fitz
+
+    from pb_residential_plan_corrections import sheet_of
+
+    if read_from_a_scan(page.number) and _PICTURES.get():
+        with fitz.open(stream=_PICTURES.get(), filetype="pdf") as doc:
+            yield doc[sheet_of(page.number)]
+    elif len(page.get_images()) >= 4 and _in_tiles(page):
+        with _tiles_alone(page) as only:
+            yield only[0]
+    else:
+        yield None
 
 
 def read_from_a_scan(page_index: int) -> bool:
@@ -1010,4 +1031,4 @@ def as_read_from_a_scan(schedule: dict[str, Any]) -> None:
     schedule["rows_needing_review"] = sum(r.get("status") == "Needs review" for r in schedule.get("rows") or ())
 
 
-__all__: Sequence[str] = ["as_read_from_a_scan", "is_scan", "pages_from_scans", "read_from_a_scan", "redraw_page", "scans_redrawn", "tiled_drawings"]
+__all__: Sequence[str] = ["as_read_from_a_scan", "is_scan", "pages_from_scans", "picture_of", "read_from_a_scan", "redraw_page", "scans_redrawn", "tiled_drawings"]
