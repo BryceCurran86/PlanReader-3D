@@ -10,7 +10,7 @@ export type TakeoffReference={storeys:StoreyReference[]};
 export type TouchedModel={walls:readonly WallVisual[];ceilings:readonly CeilingDraft[];items:readonly PlacedItem[];levels:readonly string[];elevations:Readonly<Record<string,number>>;level:string|null};
 export type PartAnswer={name:string;detail:string;page:number|null;storey:string;lines:TakeoffLine[]};
 
-const ITEM_LINES:readonly [RegExp,readonly string[]][]=[
+export const ITEM_LINES:readonly [RegExp,readonly string[]][]=[
  [/^lights-(recessed-downlight|adjustable|flush)/,["electrical.downlight_led"]],
  [/^lights-ceiling-fan/,["electrical.ceiling_fan"]],[/^lights-ceiling-exhaust/,["electrical.exhaust_fan"]],
  [/^lights-/,["electrical.other_light"]],[/^electrical-smoke/,["electrical.smoke_alarm"]],
@@ -21,7 +21,7 @@ const ITEM_LINES:readonly [RegExp,readonly string[]][]=[
  [/^cabinets-/,["cabinetry_run","cabinetry","benchtop"]],[/kitchen-sink/,["fixture.kitchen_sink"]],[/basin/,["fixture.vanity_basin"]],
 ];
 const DOOR_LINES:Record<string,string>={garage:"garage_door",cavity:"cavity_slider",swing:"hinged_door"};
-const own=(id:string)=>id.replace(/^design-s\d+-/,"design-");
+export const own=(id:string)=>id.replace(/^design-s\d+-/,"design-");
 
 function inside(ring:readonly (readonly number[])[],x:number,z:number){
  let hit=false;

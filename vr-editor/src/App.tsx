@@ -37,6 +37,7 @@ import {
 } from "./vrEditorToolkit";
 import { QUALITY_PRESETS, detectRecommendedQualityTier, type QualityTier } from "./vrPerfEngine";
 import { buildDimensionedFloorPlanSvg } from "./floorPlanSvgExporter";
+import { MissingPagesPanel } from "./MissingPagesPanel";
 import {ArchitecturalPlan} from "./ArchitecturalPlanPanel";
 import {SLAB_KINDS,SLAB_FINISHES,SLAB_SHAPES,SLAB_SHAPE_LABELS,slabArea,slabVolume,slabCorners,slabFromCorners,editSlabCorner,addIndependentSlab} from "./independentSlabs";
 import type {IndependentSlab,SlabKind,SlabFinish,SlabShape} from "./independentSlabs";
@@ -271,6 +272,7 @@ export function App() {
   const [autosaveRecovery, setAutosaveRecovery] = useState<{ savedAt: string; walls: BuildState["walls"]; ceilings: BuildState["ceilings"] } | null>(null);
   const [revisionsOpen, setRevisionsOpen] = useState(false);
   const [fileMenuOpen, setFileMenuOpen] = useState(false);
+  const [missingPagesOpen, setMissingPagesOpen] = useState(false);
   const [auFinishesOpen, setAuFinishesOpen] = useState(false);
   const [auSelections, setAuSelections] = useState<ClientSelectionRecord>({
     roof: AU_COLORBOND_SWATCHES[0],
@@ -1455,6 +1457,7 @@ export function App() {
     levelId: buildLevel,
     scopeKey: scopeKey(manifest),
   }) : null, [manifest, buildState.walls, buildState.ceilings, buildState.designStoreys, placedItems, windClass, auJurisdiction, auBuildingClass, buildLevel]);
+  const missingPagesInput = useMemo(() => missingPagesOpen && manifest ? { scene: manifest, build: buildState, shell: shellSettings, slabs: independentSlabs, items: placedItems, name: manifest.scope.projectId || manifest.scope.workspaceId } : null, [missingPagesOpen, manifest, buildState, shellSettings, independentSlabs, placedItems]);
   const serviceStudy=useMemo(()=>serviceRouteStudy(placedItems,serviceConnections,fixtureServiceObstacles(placedItems)),[placedItems,serviceConnections]);
   const clashInput = { walls: buildState.walls, ceilings: buildState.ceilings, items: placedItems, routes: serviceStudy.routes, shell, levelId: buildLevel };
   const clashes = useClashes(clashInput, toolbox === "framing" || stage === "framing");
@@ -2143,6 +2146,7 @@ export function App() {
               {manifest && authenticatedSource && !clientMode && <button type="button" onClick={() => { setFileMenuOpen(false); setRevisionsOpen(true); void loadWorkspaceRevisions(); }}>Revisions &amp; Approvals</button>}
               {manifest && <button type="button" onClick={() => { setFileMenuOpen(false); void syncLiveTakeoffQuote(false); }}>Recalculate Live Quote</button>}
               {manifest && authenticatedSource && !clientMode && <button type="button" onClick={() => { setFileMenuOpen(false); void generateVariationOrder(); }}>Export Variation Order</button>}
+              {manifest && !clientMode && <button type="button" onClick={() => { setFileMenuOpen(false); setMissingPagesOpen(true); }}>Missing plan pages…</button>}
               {manifest && <button type="button" onClick={() => { setFileMenuOpen(false); export2dFloorPlanSvg(); }}>Export 2D Plan SVG</button>}
               {manifest && <button type="button" onClick={() => { setFileMenuOpen(false); exportViewportSnapshotPng(); }}>Export 3D Snapshot PNG</button>}
               {manifest && <button type="button" onClick={() => { setFileMenuOpen(false); exportSelectionsSchedulePdf(); }}>Export Selections Schedule PDF</button>}
@@ -2156,6 +2160,7 @@ export function App() {
           onChange={event => { void importManifest(event.currentTarget.files?.[0]); event.currentTarget.value = ""; }} />
       </div>
     </header>
+    {missingPagesInput && <MissingPagesPanel input={missingPagesInput} onClose={() => setMissingPagesOpen(false)} />}
     {busy && <p className="load-message" role="status">Opening scene…</p>}
     {error && <p className="load-message error" role="alert">{error}</p>}
     {autosaveRecovery && !unsavedEdits && manifest && (

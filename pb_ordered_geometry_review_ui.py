@@ -841,6 +841,8 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                                 )
                                 _vr_design = build_vr_editable_design_from_ordered_geometry(page, _vr_manifest)
                                 _vr_manifest["takeoffReference"] = {"storeys": takeoff_reference([page])["storeys"][:1]}
+                                from pb_plan_pages_for_the_editor import plan_pages_for_the_editor
+                                _vr_manifest["planPages"] = plan_pages_for_the_editor(report, [page], _vr_design)
                                 _vr_sum = _vr_design.get("orderedGeometrySummary") or {}
                                 st.caption(
                                     f"3D/VR Model Ready: {_vr_sum.get('exteriorWalls', 0)} exterior walls · "
