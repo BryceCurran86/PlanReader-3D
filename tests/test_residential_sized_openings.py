@@ -2,7 +2,7 @@
 import pytest
 
 from pb_residential_ingestion_suite import _foot_of_a_turned_sheet
-from pb_residential_sized_openings import garage_doors_drawn_open, openings_by_their_size_code, size_codes, without_what_is_read
+from pb_residential_sized_openings import garage_doors_drawn_open, glass_in_solid_walls, openings_by_their_size_code, size_codes, without_what_is_read
 
 MM = 50.0
 
@@ -80,3 +80,74 @@ def test_a_window_read_before_takes_its_size_and_is_not_counted_again():
 def test_the_title_block_is_at_the_foot_of_the_sheet_whichever_way_it_was_turned():
     assert _foot_of_a_turned_sheet(90, 1100, 1150, 1191) and not _foot_of_a_turned_sheet(90, 20, 60, 1191)
     assert _foot_of_a_turned_sheet(270, 20, 60, 1191) and not _foot_of_a_turned_sheet(270, 1100, 1150, 1191)
+
+
+def _solid(x0, y0, x1, y1):
+    return {"type": "f", "fill": (0.0, 0.0, 0.0), "rect": (x0, y0, x1, y1), "items": [("l", (x0, y0), (x1, y1)), ("l", (x1, y1), (x1, y0))]}
+
+
+SOLID = [_solid(0, 100, 50, 104), _solid(98, 100, 200, 104)]
+JAMBS = [_v(50.0, 100.0, 104.0), _v(98.0, 100.0, 104.0)]
+
+
+def test_a_window_where_a_solid_wall_stops_and_starts_again():
+    got = glass_in_solid_walls([*JAMBS, _h(102.0, 51, 97)], SOLID, mm_per_pt=MM)
+    assert [(o["opening_category"], o["gap_width_mm"], o["wall_thickness_mm"]) for o in got] == [("window", 2400.0, 200.0)]
+
+
+def test_two_panes_past_each_other_are_a_sliding_door_and_units_side_by_side_stay_apart():
+    got = glass_in_solid_walls([*JAMBS, _h(101.5, 51, 76), _h(102.5, 73, 97)], SOLID, mm_per_pt=MM)
+    assert [o["opening_category"] for o in got] == ["sliding_door"]
+    got = glass_in_solid_walls([*JAMBS, _v(73, 100, 104), _v(75, 100, 104), _h(102.0, 51, 72), _h(102.0, 76, 97)], SOLID, mm_per_pt=MM)
+    assert [o["opening_category"] for o in got] == ["window", "window"]
+
+
+def test_a_gap_without_glass_or_jambs_is_no_window():
+    assert not glass_in_solid_walls(JAMBS, SOLID, mm_per_pt=MM)
+    assert not glass_in_solid_walls([_h(102.0, 51, 97)], SOLID, mm_per_pt=MM)
+
+
+def test_a_roller_door_by_its_code():
+    got = openings_by_their_size_code([_h(100.0, 0, 200), _h(105.0, 0, 200), _v(40.0, 100.0, 105.0), _v(100.0, 100.0, 105.0)], [_word("RD35-30", 70, 92)], mm_per_pt=MM)
+    assert [(o["opening_category"], o["height_mm"], o["width_mm"]) for o in got] == [("garage_door", 3500.0, 3000.0)]
+
+
+def _sizes(*pairs):
+    return [{"axis": axis, "level_pt": 300.0 + n, "from_pt": a, "to_pt": b, "mm_per_pt": MM} for n, (axis, a, b) in enumerate(pairs)]
+
+
+def test_the_outline_goes_out_to_the_outer_face_only_where_the_printed_sizes_prove_it():
+    from pb_residential_brick_skin import wall_out_to_its_brick
+    ring = [(4, 4), (196, 4), (196, 96), (4, 96), (4, 4)]
+    walls = [_solid(0, 0, 200, 4), _solid(0, 96, 200, 100), _solid(0, 4, 4, 96), _solid(196, 4, 200, 96)]
+    inner = {"status": "CANDIDATE", "outer_ring_pdf_pts": ring}
+    got = wall_out_to_its_brick(inner, walls, _sizes(("h", 4, 196), ("h", 0, 200), ("v", 4, 96), ("v", 0, 100)), mm_per_pt=MM)
+    assert got["footprint_area_m2"] == 50.0 and got["carried_out_to_the_outer_face_mm"] == [200]
+    assert "carried_out_to_the_outer_face_mm" not in wall_out_to_its_brick(inner, walls, _sizes(("h", 4, 196), ("v", 4, 96)), mm_per_pt=MM)
+
+
+def test_glass_up_to_the_corner_of_the_building():
+    segs = [_v(50.0, 100.0, 104.0), _v(98.0, 100.0, 104.0), _h(102.0, 51, 97)]
+    assert [o["gap_width_mm"] for o in glass_in_solid_walls(segs, SOLID[:1], mm_per_pt=MM)] == [2400.0]
+    assert not glass_in_solid_walls([_v(70.0, 100.0, 104.0), _v(98.0, 100.0, 104.0), _h(102.0, 71, 97)], SOLID[:1], mm_per_pt=MM)      # not against the wall
+
+
+def test_a_size_read_close_up_counts_only_at_a_window_that_wide():
+    from types import SimpleNamespace
+
+    import fitz
+
+    from pb_residential_tags_close_up import sizes_read_close_up
+    page = fitz.open().new_page(width=300, height=300)
+    row = glass_in_solid_walls([*JAMBS, _h(102.0, 51, 97)], SOLID, mm_per_pt=MM)
+    engine = lambda text: lambda _img: SimpleNamespace(txts=(text,), scores=(0.97,), boxes=None)
+    assert [w[4] for w in sizes_read_close_up(page, row, engine("A24-241"), mm_per_pt=MM)] == ["A24-241"]
+    assert not sizes_read_close_up(page, row, engine("A24-361"), mm_per_pt=MM)
+    assert not sizes_read_close_up(page, [dict(row[0], label="W1")], engine("A24-241"), mm_per_pt=MM)
+
+
+def test_a_sliding_door_by_its_code_and_its_two_panels():
+    segs = [_h(100.0, 0, 200), _h(104.0, 0, 200), *JAMBS, _h(101.5, 51, 76), _h(102.5, 73, 97)]
+    got = openings_by_their_size_code(segs, [_word("SD21-240", 74, 92)], mm_per_pt=MM)
+    assert [(o["opening_category"], o["height_mm"]) for o in got] == [("sliding_door", 2100.0)]
+    assert not openings_by_their_size_code([*segs[:-1], _h(102.5, 85, 97)], [_word("SD21-240", 74, 92)], mm_per_pt=MM)       # they never meet

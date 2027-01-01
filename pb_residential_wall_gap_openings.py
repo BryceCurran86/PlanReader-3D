@@ -85,6 +85,19 @@ def _axis_segments(drawings, exclude: set[int]):
     return out
 
 
+def _rect_edges(drawings):
+    """The four sides of every dark stroked rectangle, as `_axis_segments` gives lines."""
+    out = []
+    for idx, d in enumerate(drawings):
+        if _is_dark(d.get("color")):
+            w = float(d.get("width") or 0.0)
+            for item in d.get("items") or ():
+                if item[0] == "re":
+                    x0, y0, x1, y1 = (float(v) for v in item[1])
+                    out += [(w, 0, y, x0, x1, idx) for y in (y0, y1)] + [(w, 1, x, y0, y1, idx) for x in (x0, x1)]
+    return out
+
+
 def _merge(intervals, join: float):
     merged: list[list[float]] = []
     for lo, hi in sorted(intervals):
@@ -2401,10 +2414,11 @@ def detect_drawn_plan_openings(
             if _centre_inside(g["bounds_pdf_pts"], region_of_interest, MAX_WALL_MM / mm_per_pt):
                 # what kind of door it is follows from the room it opens into
                 others.append({**g, "opening_category": "open_passage", "evidence_basis": "wall_ends_as_far_apart_as_the_width_printed_at_the_tag"})
-        from pb_residential_sized_openings import garage_doors_drawn_open, openings_by_their_size_code, without_what_is_read
+        from pb_residential_sized_openings import garage_doors_drawn_open, glass_in_solid_walls, openings_by_their_size_code, without_what_is_read
 
-        drawn_segs, said = _axis_segments(drawings, arc_paths), [*words, *tag_words]
-        for reader in (openings_by_their_size_code, garage_doors_drawn_open):
+        drawn_segs, said = [*_axis_segments(drawings, arc_paths), *_rect_edges(drawings)], [*words, *tag_words]
+        glass = lambda segs, _said, *, mm_per_pt: glass_in_solid_walls(segs, drawings, mm_per_pt=mm_per_pt)
+        for reader in (openings_by_their_size_code, garage_doors_drawn_open, glass):
             read_so_far = [*(doors.get("openings") or ()), *others]
             others += [g for g in without_what_is_read(reader(drawn_segs, said, mm_per_pt=mm_per_pt), read_so_far)
                        if _centre_inside(g["bounds_pdf_pts"], region_of_interest, MAX_WALL_MM / mm_per_pt)]

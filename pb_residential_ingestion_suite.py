@@ -1419,9 +1419,9 @@ def trace_outlined_vector_floor_plan(
                     continue
 
         sheet_drawings = shared_native_drawings(page)
-        if beside_other_views:
+        from pb_residential_plan_beside_elevations import plan_part_of_sheet, small_building_beside_its_elevations, within
+        if beside_other_views or small_building_beside_its_elevations(all_tokens):
             # the plan shares its sheet with elevations: read its own part of the sheet and nothing else
-            from pb_residential_plan_beside_elevations import plan_part_of_sheet, within
             part = plan_part_of_sheet(page, all_tokens, sheet_drawings, _OUTLINED_ROOM_RE)
             if part is None:
                 return {
@@ -2217,6 +2217,11 @@ def trace_outlined_vector_floor_plan(
             missed = tags_read_close_up(page, drawn_openings.get("openings") or (), ocr_words, ocr_engine, mm_per_pt=mm_per_pt)
             if missed:
                 ocr_words += [(*w[:5], 0, len(ocr_words) + i, 0) for i, w in enumerate(missed)]
+                drawn_openings = _openings_in(drw)
+            from pb_residential_tags_close_up import sizes_read_close_up
+            sized = sizes_read_close_up(page, drawn_openings.get("openings") or (), ocr_engine, mm_per_pt=mm_per_pt)
+            if sized:
+                ocr_words += [(*w[:5], 0, len(ocr_words) + i, 0) for i, w in enumerate(sized)]
                 drawn_openings = _openings_in(drw)
 
         if cut_at_openings is not None:

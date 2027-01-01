@@ -829,6 +829,8 @@ def _apply_corroborated_ocr_title_fallback(
     (``source == "label"``) with confidence >= ``_MIN_TITLE_SCORE``. Never
     accepts bare OCR headings and never mutates already-classified pages.
     """
+    from pb_residential_plan_beside_elevations import SMALL_BUILDING_PLAN_RE
+
     try:
         analyses = [
             title_authority.analyse_page(doc[index], index + 1)
@@ -855,6 +857,9 @@ def _apply_corroborated_ocr_title_fallback(
         types = tuple(sorted(_title_view_types(pt.title)))
         # "Drawing Title: Upper Floor": a sheet its title block calls by a storey and nothing else is the plan of that storey
         if not types and " FLOOR" in f" {pt.title.upper()}" and _STOREY_ALONE_RE.fullmatch(" ".join(pt.title.upper().split())):
+            types = (DrawingViewType.FLOOR_PLAN.value,)
+        # "Drawing Title: Shed Plan": a small building has one floor, and its plan is titled by what the building is
+        if not types and SMALL_BUILDING_PLAN_RE.fullmatch(" ".join(pt.title.upper().split())):
             types = (DrawingViewType.FLOOR_PLAN.value,)
         # A recognised title field is not proof of a drawing role. An
         # unknown OCR title must not remove a potentially valid floor plan.
