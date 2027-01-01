@@ -8,6 +8,7 @@ from __future__ import annotations
 import math
 import re
 from collections import Counter
+from functools import lru_cache
 from typing import Any, Mapping, Optional, Sequence
 
 _HEAD_RE = re.compile(r"\b(?:FOOTING|PAD|PIER|PILE)S?(?:\s+(?:FOOTING|PIER))?S?\s+SCHEDULE\b", re.IGNORECASE)
@@ -354,4 +355,19 @@ def add_footing_rows(add: Any, said: Sequence[Mapping[str, Any]], *, outside_lm:
             note=f"Number times printed size for {', '.join(dict.fromkeys(parts))}.{least}{left}")
 
 
-__all__ = ["size_of", "volume_of", "said_as", "footings_said", "piers_by_symbol", "add_footing_rows"]
+@lru_cache(maxsize=32)
+def footings_listed(path: str, digest: str) -> tuple[dict[str, Any], ...]:
+    """The footings of a set with no floor plan to hang them on, as lines to show. ``digest`` keeps a changed file from being shown from memory."""
+    import fitz
+
+    out: list[dict[str, Any]] = []
+
+    def add(_key: str, _section: str, item: str, quantity: float, unit: str, _trades: Any, *, status: str, note: str) -> None:
+        out.append({"Item": item, "Quantity": round(float(quantity), 2), "Unit": unit, "Status": status, "Where it came from": note})
+
+    with fitz.open(path) as doc:
+        add_footing_rows(add, footings_said(doc), outside_lm=None, estimate="Estimate", measured="Measured")
+    return tuple(out)
+
+
+__all__ = ["footings_listed", "size_of", "volume_of", "said_as", "footings_said", "piers_by_symbol", "add_footing_rows"]

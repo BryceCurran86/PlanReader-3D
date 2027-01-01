@@ -4,7 +4,7 @@ import math
 import fitz
 import pytest
 
-from pb_residential_footings import add_footing_rows, footings_said, size_of, volume_of
+from pb_residential_footings import add_footing_rows, footings_listed, footings_said, size_of, volume_of
 
 
 @pytest.mark.parametrize("says, shape, wide, long, deep", [
@@ -116,3 +116,12 @@ def test_a_strip_footing_is_as_long_as_the_outside_walls():
     rows = _rows([strip], outside_lm=40.0)
     assert rows["site.footing.strip"][0] == 40.0 and rows["site.footing.concrete"][0] == pytest.approx(40 * 0.45 * 0.6)
     assert volume_of(strip["size"]) is None and _rows([strip]) == {}
+
+
+def test_a_set_with_no_floor_plan_still_lists_its_footings(tmp_path):
+    doc = fitz.open()
+    _schedule(doc)
+    doc.save(tmp_path / "engineer.pdf")
+    lines = footings_listed(str(tmp_path / "engineer.pdf"), "one")
+    assert [(r["Item"], r["Quantity"], r["Status"]) for r in lines][0] == ("F1 footing, 600 x 600 mm, 300 mm deep", 12.0, "Measured")
+    assert lines[-1]["Unit"] == "m\u00b3"

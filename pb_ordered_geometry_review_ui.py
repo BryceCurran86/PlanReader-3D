@@ -482,6 +482,12 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                       for row in report["page_selection"]], use_container_width=True, hide_index=True)
         if not report["pages"]:
             st.warning(no_floor_plan_message(source.path))
+            from pb_residential_footings import footings_listed
+            listed = footings_listed(str(source.path), source.digest)
+            if listed:       # an engineer's set, uploaded on its own
+                st.subheader("Footings in this set")
+                st.caption("Read from the footing schedule, notes or legend. They are not in a priced quote.")
+                st.dataframe([dict(r) for r in listed], use_container_width=True, hide_index=True)
         report=_to_check(st,report,source,f"{workspace_id}_{document_id}")
         candidates = [p["page_index"] for p in report["pages"] if p["status"] == "CANDIDATE"]
         if candidates:      # the plan to click on comes straight after what there is to check
