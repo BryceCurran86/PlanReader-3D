@@ -825,9 +825,9 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                             try:
                                 import json as _vr_json
                                 from pb_vr_ordered_geometry_exporter import (
+                                    assumed_wall_height_message,
                                     build_vr_editable_design_from_ordered_geometry,
                                     build_vr_scene_manifest_from_ordered_geometry,
-                                    no_3d_walls_message,
                                     takeoff_reference,
                                 )
                                 _vr_manifest = build_vr_scene_manifest_from_ordered_geometry(
@@ -841,7 +841,7 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                                 _vr_sum = _vr_design.get("orderedGeometrySummary") or {}
                                 _vr_ready = bool(_vr_design["geometry"]["walls"])
                                 if not _vr_ready:
-                                    st.warning("The 3D house is not ready. " + (no_3d_walls_message([page]) or "No rooms or walls could be placed for this plan."))
+                                    st.warning("The 3D house is not ready. No rooms or walls could be placed for this plan.")
                                 else: st.caption(
                                     f"3D/VR Model Ready: {_vr_sum.get('exteriorWalls', 0)} exterior walls · "
                                     f"{_vr_sum.get('internalWalls', 0)} internal walls · "
@@ -850,6 +850,8 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                                     f"{_vr_sum.get('placedFixtures', 0)} fixtures · {_vr_sum.get('placedDownlights', 0)} downlights · "
                                     f"{_vr_sum.get('roofMode', 'off')} roof ({_vr_sum.get('roofPitchDeg') or 'n/a'}°)"
                                 )
+                                if _vr_ready and (_assumed := assumed_wall_height_message([page])):
+                                    st.warning(_assumed)
                                 st.download_button(
                                     "Download VR Review Scene (review_scene.json)",
                                     data=_vr_json.dumps(_vr_manifest, indent=2),

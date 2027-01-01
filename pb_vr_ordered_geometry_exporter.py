@@ -2331,13 +2331,18 @@ def source_wall_height_mm(page_result: Mapping[str, Any]) -> float | None:
     return float(high) if isinstance(high, (int, float)) and high > 0 else None
 
 
-def no_3d_walls_message(pages: Sequence[Mapping[str, Any]]) -> str:
-    """Which of these plans cannot stand in 3D for want of a wall height, and what to do. Empty when none."""
+# Owner's rule, 1 January 2027: a plan that prints no wall height stands in 3D at this one, marked as assumed. The take-off never measures with it.
+ASSUMED_3D_WALL_HEIGHT_MM = 2400.0
+ASSUMED_3D_WALL_HEIGHT = "assumed_standard_wall_height"
+
+
+def assumed_wall_height_message(pages: Sequence[Mapping[str, Any]]) -> str:
+    """Which of these plans stand in 3D at the assumed wall height, and how to put in the real one. Empty when none."""
     bare = [int(p.get("page_index", 0)) + 1 for p in pages if source_wall_height_mm(p) is None]
     if not bare:
         return ""
-    return (f"No wall height was found for PDF page{'s' if len(bare) > 1 else ''} {', '.join(map(str, bare))}, so {'their' if len(bare) > 1 else 'its'} walls are not in the 3D house. "
-            "Enter the wall height for that page on the review screen, press \"Use these wall heights\", then publish.")
+    return (f"No wall height was found for PDF page{'s' if len(bare) > 1 else ''} {', '.join(map(str, bare))}, so the 3D walls there are an assumed {ASSUMED_3D_WALL_HEIGHT_MM:,.0f} mm high. "
+            "The take-off does not use this height. If the walls are another height, enter it on the review screen, press \"Use these wall heights\", then publish.")
 
 
 def build_vr_editable_design_from_ordered_geometry(
@@ -2350,7 +2355,7 @@ def build_vr_editable_design_from_ordered_geometry(
     """Emit a schema-valid ``planreader-local-vr-review`` (v1) full 3D house for vr-editor (AG18, AG19, T67-T71).
 
     Never silently fabricates unsupported wall heights or roof pitches (AG19):
-    - Uses authenticated ceiling/plate height (or explicit user_confirmed_wall_height_mm).
+    - Uses authenticated ceiling/plate height (or explicit user_confirmed_wall_height_mm), else the owner's 2,400 mm, named as assumed.
     - Sets shell roof mode to 'off' if neither pitch nor flat-roof evidence exists.
     - Auto-places authenticated bathroom/kitchen/laundry fixtures & ceiling downlights strictly inside rooms.
     """
@@ -2363,17 +2368,15 @@ def build_vr_editable_design_from_ordered_geometry(
         wall_h_mm = float(user_confirmed_wall_height_mm)
         height_authority = "user_confirmed_nominal_height"
     else:
-        wall_h_mm = None
-        height_authority = "unresolved_no_fabricated_height"
+        wall_h_mm = ASSUMED_3D_WALL_HEIGHT_MM
+        height_authority = ASSUMED_3D_WALL_HEIGHT
 
-    wall_h_m = round(max(1.8, min(6.0, wall_h_mm / 1000.0)), 4) if wall_h_mm is not None else None
+    wall_h_m = round(max(1.8, min(6.0, wall_h_mm / 1000.0)), 4)
     head_h_mm = he.get("joinery_head_height_mm") or he.get("door_head_height_mm")
-    if isinstance(head_h_mm, (int, float)) and 1800.0 <= float(head_h_mm) <= (wall_h_mm or 2400.0) - 50.0:
+    if isinstance(head_h_mm, (int, float)) and 1800.0 <= float(head_h_mm) <= wall_h_mm - 50.0:
         default_door_h_m = round(float(head_h_mm) / 1000.0, 4)
-    elif wall_h_m is not None:
-        default_door_h_m = round(min(2.04, max(1.80, wall_h_m - 0.20)), 4)
     else:
-        default_door_h_m = 2.04
+        default_door_h_m = round(min(2.04, max(1.80, wall_h_m - 0.20)), 4)
 
     roof_ext = ev.get("roof_and_exterior") or {}
     roof_info = roof_ext.get("roof_and_drainage") or roof_ext.get("roof") or {}
@@ -2408,31 +2411,6 @@ def build_vr_editable_design_from_ordered_geometry(
         ],
         separators=(",", ":"),
     )
-
-    if wall_h_m is None:
-        # AG19: Fail closed rather than fabricating a default 2400 mm height
-        return {
-            "format": "planreader-local-vr-review",
-            "schema": 1,
-            "previewOnly": True,
-            "commercialPublicationAllowed": False,
-            "source": scope,
-            "sourceKey": source_key,
-            "geometry": {"walls": [], "ceilings": [], "designStoreys": [], "floorFinishRegions": []},
-            "services": [],
-            "slabs": [],
-            "shell": {"roof": "off", "pitchDeg": 15.0, "slabMm": 100, "slabEnabled": False},
-            "history": [],
-            "future": [],
-            "catalogue": {"items": [], "history": [], "future": []},
-            "orderedGeometrySummary": {
-                "heightAuthority": height_authority,
-                "exteriorWalls": 0, "internalWalls": 0, "doors": 0, "windows": 0, "passages": 0,
-                "unhostedOpenings": 0, "unverifiedOpeningDimensions": 0, "roomCeilings": 0, "rakedCeilings": 0, "roomFloorFinishes": 0,
-                "placedFixtures": 0, "placedDownlights": 0, "roofMode": "off", "roofPitchDeg": None,
-                "doorsCoveredOver": 0,
-            },
-        }
 
     room_entries, env, scale_m, ox, oy = _extract_rooms_and_origin(page_result)
     if env is not None and ext_thick / 2000.0 > OUTER_WALL_INSET_M and _traced_outer_wall_m(page_result, room_entries, scale_m) is not None:
@@ -3329,6 +3307,8 @@ def build_multistorey_vr_design_from_ordered_geometry(
         summary.update(roofMode="off", roofAuthority="unresolved_no_fabricated_roof")
     for key in ("exteriorWalls", "internalWalls", "doors", "windows", "passages", "roomCeilings", "placedFixtures", "placedDownlights", "placedWallServices", "servicesNotPlaced"):
         summary[key] = sum(int(subs[k]["orderedGeometrySummary"].get(key) or 0) for k in [0, *(k for k, _n in copies[:len(design_storeys)])])
+    if any(subs[k]["orderedGeometrySummary"]["heightAuthority"] == ASSUMED_3D_WALL_HEIGHT for k in [0, *(k for k, _n in copies[:len(design_storeys)])]):
+        summary["heightAuthority"] = ASSUMED_3D_WALL_HEIGHT
     summary["storeyCount"] = 1 + len(design_storeys)
     summary["storeysLinedUpBy"] = lined_up_by
     summary["pagesNotShown"] = sorted(set(left_out))
@@ -3366,6 +3346,7 @@ def takeoff_reference(pages: Sequence[Mapping[str, Any]], design: Optional[Mappi
         openings = {str(o["opening_id"]): [str(o.get("opening_category") or "").replace("_", " "), o.get("takeoff_width_mm"), o.get("opening_height_mm"), [str(n) for n in o.get("adjacent_room_names") or ()]]
                     for o in takeoff.get("openings") or () if o.get("opening_id")}
         storeys += [{"page": int(page.get("page_index", 0)) + 1, "rooms": rooms, "openings": openings,
-                     "lines": {str(r["key"]): [str(r["item"]), r.get("quantity"), str(r.get("unit") or ""), str(r.get("status") or "")] for r in rows}}] * _levels_drawn_here(page)
+                     "lines": {str(r["key"]): [str(r["item"]), r.get("quantity"), str(r.get("unit") or ""), str(r.get("status") or "")] for r in rows},
+                     **({"assumedWallHeightMm": ASSUMED_3D_WALL_HEIGHT_MM} if source_wall_height_mm(page) is None else {})}] * _levels_drawn_here(page)
     shown = 1 + len(((design or {}).get("geometry") or {}).get("designStoreys") or ()) if design is not None else len(storeys)
     return {"storeys": storeys[:shown]}

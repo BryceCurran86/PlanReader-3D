@@ -609,13 +609,13 @@ def test_t61_to_t66_commercial_outputs_pdf_rfq_xlsx_audit_options_connectors() -
 # Phase D (T67 - T73, AG19, AG20) VR Exporter, AG19 Guard & Live Recalculate
 # ---------------------------------------------------------------------------
 def test_t67_t68_t72_t73_ag19_ag20_vr_exporter_guards_recalculate_and_multistorey(tmp_path: Path) -> None:
-    # AG19: Unauthenticated height & pitch MUST NOT invent 2400 mm height or 22° gable roof!
+    # Owner's rule: no printed height stands at 2,400 mm and says it is assumed. AG19 still holds for the roof: no pitch is invented.
     p_unauth, _, _, _ = _make_sample_nine_trade_and_page(ceiling_height_mm=None, roof_pitch_deg=None)
     m_unauth = build_vr_scene_manifest_from_ordered_geometry(p_unauth, workspace_id="ws-unauth", project_id="PR-U", for_editable_overlay=True)
     d_unauth = build_vr_editable_design_from_ordered_geometry(p_unauth, m_unauth)
-    assert d_unauth["orderedGeometrySummary"]["heightAuthority"] == "unresolved_no_fabricated_height"
+    assert d_unauth["orderedGeometrySummary"]["heightAuthority"] == "assumed_standard_wall_height"
     assert d_unauth["orderedGeometrySummary"]["roofMode"] == "off"
-    assert d_unauth["orderedGeometrySummary"]["exteriorWalls"] == 0
+    assert min(w["heightM"] for w in d_unauth["geometry"]["walls"]) == 2.4
 
     # Authenticated single-storey with raked ceiling, 3D fixtures & ceiling LED downlights
     p_ok, nt, re_ext, ct = _make_sample_nine_trade_and_page(ceiling_height_mm=2590.0, roof_pitch_deg=22.5, raked_rooms=1)
@@ -730,7 +730,7 @@ def test_t75_ten_plan_residential_corpus_benchmark(
     m = build_vr_scene_manifest_from_ordered_geometry(page, workspace_id=f"ws-{plan_id}", project_id=plan_id, for_editable_overlay=True)
     d = build_vr_editable_design_from_ordered_geometry(page, m)
     if h_mm is None:
-        assert d["orderedGeometrySummary"]["heightAuthority"] == "unresolved_no_fabricated_height"
+        assert d["orderedGeometrySummary"]["heightAuthority"] == "assumed_standard_wall_height"
     else:
         assert d["orderedGeometrySummary"]["heightAuthority"] == "authenticated_source_height"
         assert d["orderedGeometrySummary"]["exteriorWalls"] >= 4
