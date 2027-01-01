@@ -313,3 +313,15 @@ def test_letters_only_drawn_are_read_beside_the_text():
     ocr = [(21, 1, 27, 7, "T2"), (200, 100, 210, 108, "FR")]
     assert [w[4] for w in words_read_both_ways(native, ocr)][-1] == "FR" and len(words_read_both_ways(native, ocr)) == 13
     assert words_read_both_ways(native[:3], ocr) == ocr and words_read_both_ways(native, None) == native and words_read_both_ways([], None) == []
+
+
+def test_an_island_under_a_bulkhead_line_with_a_wide_overhang():
+    s = Sheet()
+    room = s.room("KITCHEN / LIVING", 500, 500, 8500, 6500)
+    s.rect(2000, 2500, 5000, 3570)
+    s.line(1700, 2500, 5300, 2500)                                                     # the bulkhead's line along its front
+    s.rect(3600, 3080, 4300, 3500), s.rect(3630, 3110, 3930, 3470), s.rect(3970, 3110, 4270, 3470)
+    s.ring(3780, 3290, 35), s.ring(4120, 3290, 35)
+    kinds, got = s.read(room)
+    island = next(f for f in got if f["kind"] == "kitchen_island")
+    assert kinds["kitchen_sink"] == 1 and abs(island["width_m"] - 3.0) < 0.06 and abs(island["depth_m"] - 1.07) < 0.06

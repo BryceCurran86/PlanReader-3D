@@ -343,16 +343,17 @@ class _Plan:
             lo, hi, near, far = b[k], b[k + 2], b[1 - k], b[3 - k]
             slack = 45.0 / mm
             over = [r for r in self.lines[upright] if r[1] <= lo + slack and r[2] >= hi - slack]
-            before = sorted((r for r in over if r[0] <= near + slack and (near - r[0]) * mm <= 520.0), key=lambda r: -r[0])
-            after = sorted((r for r in over if r[0] >= far - slack and (r[0] - far) * mm <= 520.0), key=lambda r: r[0])
+            before = sorted((r for r in over if r[0] <= near + slack and (near - r[0]) * mm <= 720.0), key=lambda r: -r[0])
+            after = sorted((r for r in over if r[0] >= far - slack and (r[0] - far) * mm <= 720.0), key=lambda r: r[0])
             # the fitting's own edge is not its bench's: that one runs on past it
             own = lambda r: r[1] >= lo - slack and r[2] <= hi + slack and min(abs(r[0] - near), abs(r[0] - far)) * mm <= 12.0
             before, after = [r for r in before if not own(r)] or before, [r for r in after if not own(r)] or after
             tubs = [t.bounds for t in self.taken if WET_RE.search(self.room_at(t.centroid.x, t.centroid.y))]
             beside = lambda r: any(min(abs(r[0] - t[1 - k]), abs(r[0] - t[3 - k])) * mm <= 25.0 and min(r[2], t[k + 2]) - max(r[1], t[k]) >= 0.6 * (r[2] - r[1]) for t in tubs)
             before, after = ([r for r in rs if not beside(r)] for rs in (before, after))       # the edge of a bath is no bench's front
-            for p in before[:5]:
-                for q in after[:5]:
+            for p in before[:6]:
+                for q in after[:6]:
+                    reach = max((near - p[0]) * mm, (q[0] - far) * mm)                      # the stools' side of an island hangs out further than a bench does
                     deep = (q[0] - p[0]) * mm
                     if deep < BENCH_DEPTH_MM[0] or deep > ISLAND_DEPTH_MM[1]:
                         continue
@@ -362,7 +363,7 @@ class _Plan:
                     spot = lambda r, w=(0, 0), n=0.0: ((r[0] + w[0] * n / mm, mid) if upright else (mid, r[0] + w[1] * n / mm))
                     behind = [self.wall_behind(*spot(r, w), w) for r, w in ends]
                     for i in (0, 1):
-                        if not behind[i] or deep > BENCH_DEPTH_MM[1]:
+                        if not behind[i] or deep > BENCH_DEPTH_MM[1] or reach > 520.0:
                             continue
                         front, look = ends[1 - i]
                         x, y = spot(front, look, 200.0)
@@ -379,9 +380,15 @@ class _Plan:
                         cost = 2.0 * abs(deep - 560.0) - min(long, 4200.0) + 6.0 * min(400.0, self.floor.distance(Point(*spot(front, look, 20.0))) * mm)
                         cost += (200.0 if behind[i] == 1 else 0.0) + (3000.0 if not room or _no_bench(room) else 0.0)
                         found.append(((0 if behind[i] == 2 or WET_RE.search(room) else 2, cost), {"b": bounds, "back": side, "upright": upright, "long": long, "deep": deep, "room": room}))
-                    if 2 in behind or not standing or deep < ISLAND_DEPTH_MM[0] or abs(p[1] - q[1]) * mm > 160.0 or abs(p[2] - q[2]) * mm > 160.0:
-                        continue                                   # an island is one rectangle: both its long lines end together
+                    if 2 in behind or not standing or deep < ISLAND_DEPTH_MM[0]:
+                        continue
                     a, z = max(p[1], q[1]), min(p[2], q[2])
+                    if abs(p[1] - q[1]) * mm > 160.0 or abs(p[2] - q[2]) * mm > 160.0:
+                        # an island is one rectangle: its long lines end together, or a line closes each end where a bulkhead's runs on along one of them
+                        shut = [e[0] for e in self.lines[not upright] if abs(e[1] - p[0]) <= slack and abs(e[2] - q[0]) <= slack and a - slack <= e[0] <= z + slack]
+                        a, z = max((e for e in shut if e <= lo), default=None), min((e for e in shut if e >= hi), default=None)
+                        if a is None or z is None or (z - a) * mm < 1500.0 or self.room_at((p[0] + q[0]) / 2.0 if upright else mid, mid if upright else (p[0] + q[0]) / 2.0) == "":
+                            continue
                     long = (z - a) * mm
                     if 1100.0 <= long <= FRONT_LINE_MM[1]:
                         found.append(((1, -long + 2.0 * abs(deep - 900.0)),
