@@ -83,3 +83,16 @@ def test_otherwise_the_sheet_is_left_as_it_is(sheet):
 
 def test_two_windows_on_one_line_are_both_sizes():
     assert sheets.in_millimetres("2646 SH 2646 SH") == "762x1372 SH 762x1372 SH"
+
+
+def test_only_a_plan_in_a_ruled_panel_of_its_own_has_the_others_cleared():
+    from pb_plan_drawn_twice_on_a_sheet import other_panels
+
+    sheet = (0.0, 0.0, 1000.0, 800.0)
+    frame = [(10, 10, 990, 10), (10, 790, 990, 790), (10, 10, 10, 790), (990, 10, 990, 790)]
+    ruled = [*frame, (500, 10, 500, 790), (10, 400, 990, 400)]
+    titles = [(100, 370, 200, 385), (100, 770, 200, 785)]                      # a roof plan top left, an electrical plan bottom left
+    plan = (600, 100, 800, 300)
+    assert other_panels(ruled, titles, plan, sheet) == [(10, 10, 500, 400), (10, 400, 500, 790)]
+    assert other_panels(frame, titles, plan, sheet) == []                       # no lines between them: nothing says where one ends
+    assert other_panels(ruled, titles, (450, 100, 800, 300), sheet) == []       # the plan runs across the line

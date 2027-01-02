@@ -23,6 +23,8 @@ ROUND_IT_PT = 40.0                     # sizes, door swings and steps outside th
 A_GAP_PT, FURTHEST_PT = 20.0, 240.0    # dimension lines stand in rows round the plan
 LINE_ENDS_PT = 24.0                    # clearing goes by whole lines, and counts their pointed ends as well; the other plan is 40 off
 _AN_OPENING_RE = re.compile(r"(?:\d{3,4}x\d{3,4}(?: [A-Z/.]{1,8})? ?){1,3}|[WD]-?\d{1,3}[A-Z]?")
+_ANOTHER_DRAWING_RE = re.compile(r"(?:[A-Z/]+ ){0,2}?(?:ROOF|ELECTRICAL|LIGHTING|CEILING|FRAMING|FOUNDATION|MECHANICAL|PLUMBING|SITE|POWER) PLAN")
+RULE_SHARE, RULE_PT = 0.3, 3.0         # the lines between the panels of a sheet run most of the way across it
 _PRINTED_SCALE_RE = re.compile(r"\b1:(\d{2,3})\b")
 
 
@@ -89,6 +91,28 @@ def _with_its_dimensions(plan: Box, inked: Sequence[Sequence[float]], keep: Box)
         box, left = new, rest
 
 
+def other_panels(strokes: Sequence[Box], titles: Sequence[Box], plan: Box, sheet: Box) -> list[Box]:
+    """The panels of a sheet ruled into panels that hold another titled drawing, where the plan has one to itself; none if it has not."""
+    wide, high = sheet[2] - sheet[0], sheet[3] - sheet[1]
+    across = [s for s in strokes if s[3] - s[1] <= 0.2 and s[2] - s[0] >= RULE_SHARE * wide]
+    down = [s for s in strokes if s[2] - s[0] <= 0.2 and s[3] - s[1] >= RULE_SHARE * high]
+
+    def panel(box: Sequence[float]) -> Optional[Box]:
+        x, y = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+        left = [s[0] for s in down if s[1] <= y <= s[3] and s[0] <= x]
+        right = [s[0] for s in down if s[1] <= y <= s[3] and s[0] > x]
+        above = [s[1] for s in across if s[0] <= x <= s[2] and s[1] <= y]
+        below = [s[1] for s in across if s[0] <= x <= s[2] and s[1] > y]
+        return (max(left), max(above), min(right), min(below)) if left and right and above and below else None
+
+    own = panel(plan)
+    if own is None or not (own[0] <= plan[0] and own[1] <= plan[1] and plan[2] <= own[2] and plan[3] <= own[3]):
+        return []
+    found = {p for t in titles if (p := panel(t)) is not None and p != own}
+    clear = all(min(p[2], own[2]) - max(p[0], own[0]) <= 0.5 or min(p[3], own[3]) - max(p[1], own[1]) <= 0.5 for p in found)
+    return sorted(found) if clear else []
+
+
 def sizes_onto_the_named_plan(page: Any, lines: Sequence[dict[str, Any]], is_room: Callable[[str], bool],
                               write: Callable[[Any, dict[str, Any], str], None]) -> Optional[dict[str, Any]]:
     """Put the door and window sizes of the dimensioned plan on the named one and take the dimensioned plan off ``page``.
@@ -138,13 +162,19 @@ def sizes_onto_the_named_plan(page: Any, lines: Sequence[dict[str, Any]], is_roo
     moved = [(text, line) for text, line in said if _AN_OPENING_RE.fullmatch(text) and _middle_in(line["bbox"], round_it) and not already(text, line["bbox"])]
     inked = [tuple(d["rect"]) for d in drawings if d.get("rect") is not None] + [line["bbox"] for _text, line in said]
     off = _with_its_dimensions(other, inked, (plan[0] - ROUND_IT_PT, plan[1] - ROUND_IT_PT, plan[2] + ROUND_IT_PT, plan[3] + ROUND_IT_PT))
+    sheet = page.rect * page.derotation_matrix
+    sheet.normalize()
+    others = other_panels(strokes, [line["bbox"] for text, line in said if _ANOTHER_DRAWING_RE.fullmatch(text.upper())], plan, tuple(sheet))
     page.add_redact_annot(fitz.Rect(*off) + (-LINE_ENDS_PT, -LINE_ENDS_PT, LINE_ENDS_PT, LINE_ENDS_PT), fill=False, cross_out=False)
     page.add_redact_annot(fitz.Rect(*sized[0]), fill=False, cross_out=False)          # its title names nothing now
+    for panel in others:                            # a roof or electrical plan in a panel of its own is not part of the floor plan
+        page.add_redact_annot(fitz.Rect(*panel) + (RULE_PT, RULE_PT, -RULE_PT, -RULE_PT), fill=False, cross_out=False)
     page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE, graphics=fitz.PDF_REDACT_LINE_ART_REMOVE_IF_COVERED)
     for text, line in moved:
         x0, y0, x1, y1 = line["bbox"]
         write(page, {**line, "bbox": (x0 - dx, y0 - dy, x1 - dx, y1 - dy)}, text)
-    return {"moved_by_pt": (-dx, -dy), "strokes_the_same": len(same), "sizes_moved": len(moved), "scale_by_its_dimensions": round(scale["mm_per_pt"], 5)}
+    return {"moved_by_pt": (-dx, -dy), "strokes_the_same": len(same), "sizes_moved": len(moved), "scale_by_its_dimensions": round(scale["mm_per_pt"], 5),
+            "other_panels_cleared": len(others)}
 
 
-__all__ = ["sizes_onto_the_named_plan"]
+__all__ = ["other_panels", "sizes_onto_the_named_plan"]
