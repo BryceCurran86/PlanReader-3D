@@ -221,6 +221,19 @@ def _above_the_ground(words: Sequence[Sequence[Any]]) -> bool:
     return (storey_rank(sheet_storey_title([q[4] for q in lines])) or 0.0) > 0.0
 
 
+GARAGE_BAY = "garage_bay_between_solid_wall_ends"
+
+
+def _drawn_raised(lines: Mapping[int, Sequence[tuple[float, float, float]]], bay: Sequence[float], axis: int, towards: float, mm: float) -> bool:
+    """Whether a leaf as wide as the bay and as deep as a door is high is drawn inside it: the raised door, which its own rule reads."""
+    from pb_residential_garage_door_boxes import DEEP_MM
+
+    lo, hi = bay[axis], bay[axis + 2]
+    face = bay[3 - axis] if towards > bay[1 - axis] else bay[1 - axis]
+    return any((at - face) * (towards - face) > 0 and DEEP_MM[0] - 100.0 <= abs(at - face) * mm <= DEEP_MM[1] + 300.0
+               and abs(p - lo) * mm <= 250.0 and abs(q - hi) * mm <= 250.0 for at, p, q in lines[axis])
+
+
 def garage_bays(drawings: Sequence[Mapping[str, Any]], words: Sequence[Sequence[Any]], *, mm_per_pt: float, taken: Sequence[Mapping[str, Any]] = ()) -> list[dict[str, Any]]:
     """The doors of a garage whose walls are filled in and whose doors nothing names: wide gaps between two solid lengths of wall in
     one line, left open or with a line or two across for the shut door, in plain sight of the garage's name. A garage with a door already read is left alone."""
@@ -228,6 +241,7 @@ def garage_bays(drawings: Sequence[Mapping[str, Any]], words: Sequence[Sequence[
     from shapely.ops import unary_union
     from shapely.strtree import STRtree
 
+    from pb_residential_garage_door_boxes import _lines
     from pb_residential_wall_segments import _solid_shapes
 
     names = [] if _above_the_ground(words) else garages_named(words)
@@ -252,6 +266,7 @@ def garage_bays(drawings: Sequence[Mapping[str, Any]], words: Sequence[Sequence[
         sees = lambda b: not any(s.intersection(LineString([at, ((b[0] + b[2]) / 2, (b[1] + b[3]) / 2)])).length * mm > 30.0 for s in touching(LineString([at, ((b[0] + b[2]) / 2, (b[1] + b[3]) / 2)])))
         if any(o.get("opening_category") == "garage_door" and sees(o["bounds_pdf_pts"]) for o in taken):
             continue
+        level = _lines(drawings, (at[0] - BAY_FROM_THE_NAME_MM / mm, at[1] - BAY_FROM_THE_NAME_MM / mm, at[0] + BAY_FROM_THE_NAME_MM / mm, at[1] + BAY_FROM_THE_NAME_MM / mm), mm)
         for k in (0, 1):
             ends = sorted((s.bounds for s in near if BAY_WALL_MM[0] <= (s.bounds[3 - k] - s.bounds[1 - k]) * mm <= BAY_WALL_MM[1]
                            and (s.bounds[k + 2] - s.bounds[k]) * mm >= BAY_PIER_MM and s.area >= 0.9 * box(*s.bounds).area), key=lambda b: b[k])
@@ -271,12 +286,20 @@ def garage_bays(drawings: Sequence[Mapping[str, Any]], words: Sequence[Sequence[
                     gap = box(*b)
                     if unary_union([s.intersection(gap) for s in touching(gap)] or [LineString()]).area > 0.03 * gap.area:
                         continue
-                    if not sees(b):
+                    if not sees(b) or _drawn_raised(level, b, k, at[1 - k], mm):
+                        continue
+                    other = next((o for o in out if o["axis"] == ("vertical" if k else "horizontal") and abs(o["bounds_pdf_pts"][k] - lo) * mm <= 250.0
+                                  and abs(o["bounds_pdf_pts"][k + 2] - hi) * mm <= 250.0
+                                  and max(d0 - o["bounds_pdf_pts"][3 - k], o["bounds_pdf_pts"][1 - k] - d1) * mm <= BAY_WALL_MM[1] / 2), None)
+                    if other is not None:                       # the other skin of a wall built in two: one doorway through both
+                        t = other["bounds_pdf_pts"]
+                        t[1 - k], t[3 - k] = round(min(t[1 - k], d0), 3), round(max(t[3 - k], d1), 3)
+                        other["wall_thickness_mm"] = round((t[3 - k] - t[1 - k]) * mm, 1)
                         continue
                     if any(min(b[2], t[2]) > max(b[0], t[0]) and min(b[3], t[3]) > max(b[1], t[1]) for t in [o["bounds_pdf_pts"] for o in [*taken, *out]]):
                         continue
                     wide = round((hi - lo) * mm, 1)
-                    out.append({"kind": "wall_gap", "opening_category": "garage_door", "detector": "garage_bay_between_solid_wall_ends", "gap_kind": "garage_bay",
+                    out.append({"kind": "wall_gap", "opening_category": "garage_door", "detector": GARAGE_BAY, "gap_kind": "garage_bay",
                                 "axis": "vertical" if k else "horizontal", "bounds_pdf_pts": [round(v, 3) for v in b], "gap_width_mm": wide, "measured_opening_width_mm": wide,
                                 "wall_thickness_mm": round((d1 - d0) * mm, 1), "printed_width_mm": None, "printed_label": None, "label": None, "named_by": "GARAGE",
                                 "width_basis": "jamb_to_jamb_drawn_gap", "physical_opening_authenticated": False, "tag_bound": False})
