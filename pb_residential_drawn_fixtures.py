@@ -253,9 +253,10 @@ class _Plan:
         self.wall_bars = [b for _long, b in bars]
         self.walls = unary_union([b for long, b in bars if long >= 900.0] or [Polygon()])
         self.taken: list[Polygon] = []         # trays, tubs and pans: a bench stops at them
-        floor = unary_union([Polygon(p.exterior) if p.geom_type == "Polygon" else p for _n, p in rooms])
+        floor = unary_union([p for _n, p in rooms])
         # an island the room was traced round is no wall
         islands = [Polygon(h) for g in getattr(floor, "geoms", [floor]) for h in g.interiors]
+        islands = [h for h in islands if not any(h.contains(p.representative_point()) for _n, p in rooms)]          # nor is another room, which has its walls
         self.floor = unary_union([floor, *(h for h in islands if not h.buffer(-180.0 / mm).is_empty)])
 
     def room_at(self, x: float, y: float) -> str:
@@ -1493,6 +1494,13 @@ def drawn_fixtures(drawings: Sequence[Mapping[str, Any]], regions: Sequence[Mapp
     mm = float(mm_per_pt)
     rooms = [(str(r.get("display_name") or ""), Polygon(r["polygon_pdf_pts"]).buffer(0)) for r in regions or () if len(r.get("polygon_pdf_pts") or ()) >= 3]
     rooms = [(n, p) for n, p in rooms if not p.is_empty]
+    # a hall that runs right round other rooms stops at their walls
+    rings = {str(r.get("display_name") or ""): [Polygon(h).buffer(0) for h in r.get("interior_hole_rings_pdf_pts") or () if len(h) >= 3] for r in regions or ()}
+    for k, (n, p) in enumerate(rooms):
+        for h in rings.get(n, ()):
+            if p.contains(h.representative_point()) and any(j != k and h.contains(q.representative_point()) for j, (_m, q) in enumerate(rooms)):
+                p = p.difference(h)
+        rooms[k] = (n, p)
     if not rooms or not mm:
         return []
     whole = unary_union([p for _n, p in rooms]).bounds
