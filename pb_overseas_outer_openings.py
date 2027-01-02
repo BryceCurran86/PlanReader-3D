@@ -13,6 +13,7 @@ GAP_MM, WALL_MM = (380.0, 5200.0), (60.0, 480.0)
 ON_THE_FACE_MM, CORNER_MM = 25.0, 60.0
 GLASS_SHARE, BESIDE_SHARE = 0.6, 0.5
 PRINTED_GARAGE_DOOR, GARAGE_DOOR_AGAIN_MM = "printed_garage_door_beside_facing_wall_ends", 400.0
+BY_ITS_OWN_PEN = "outer_wall_gap_by_its_own_pen"
 HINGE_MM, LEAF = 260.0, (0.7, 1.15)
 
 
@@ -119,7 +120,7 @@ def openings_in_the_outer_wall(openings: Sequence[Mapping[str, Any]], drawings, 
                 kind, category, said = "wall_gap_open", "open_passage", "open"
             out.append({"axis": "horizontal" if gap["axis"] == 0 else "vertical", "bounds_pdf_pts": [round(v, 2) for v in bounds], "gap_width_mm": wide,
                         "wall_thickness_mm": gap["thick"], "glazing_line_count": gap["glass"], "gap_kind": said, "kind": kind, "opening_category": category,
-                        "detector": "outer_wall_gap_by_its_own_pen", "label": None, "measured_opening_width_mm": wide, "width_basis": "jamb_to_jamb_drawn_gap",
+                        "detector": BY_ITS_OWN_PEN, "label": None, "measured_opening_width_mm": wide, "width_basis": "jamb_to_jamb_drawn_gap",
                         "physical_opening_authenticated": False, "tag_bound": False, "opening_id": f"outer-wall-opening-{len(out) + 1:03d}"})
     return out
 
