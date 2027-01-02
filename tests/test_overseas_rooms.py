@@ -154,3 +154,12 @@ def test_a_washroom_in_canada_is_a_bathroom():
         assert names_in_drawn_lettering([], [{"text": "WASHROOM", "cx": 5.0, "cy": 6.0}, {"text": "STEEL BEAM", "cx": 9.0, "cy": 9.0}]) == [("BATHROOM", 5.0, 6.0)]
     with plans_from("AU"):
         assert names_in_drawn_lettering([{"name": "BED", "cx": 1, "cy": 1}], []) == []
+
+
+def test_the_floor_goes_on_under_the_bath_but_not_into_a_cupboard_with_a_door():
+    region = _region("BATHROOM", 30, 30, 700, 400)
+    lines = _box(0, 0, 830, 430) + _box(30, 30, 700, 400) + _box(710, 30, 800, 180) + _box(710, 195, 800, 400)               # a bath 0.9 by 1.5 m, its rim 100 mm wide
+    (got,) = _rooms([region], lines, names=[("BATHROOM", 300, 200)])
+    assert 1.0 < got["area_m2"] - region["area_m2"] < 2.3
+    door = {"kind": "swing_door", "bounds_pdf_pts": [700, 60, 710, 140]}
+    assert _rooms([region], lines, names=[("BATHROOM", 300, 200)], openings=[door])[0]["area_m2"] < region["area_m2"] + 0.5

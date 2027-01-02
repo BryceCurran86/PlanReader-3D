@@ -21,6 +21,7 @@ MIN_SPACE_M2 = 0.3
 LEAST_PIECE_M2 = 0.1
 MOSTLY = 0.7
 RIM_MM = 150.0
+BATH_MM, BATH_RIM_MM = ((450.0, 900.0), (1050.0, 1900.0)), 130.0
 FEWEST_TRACED, PEN_SHARE = 40, 0.5
 SAME_PRINT_MM = 300.0                    # a name read twice, off the page and off the picture
 SPILT_SHARE = 0.02
@@ -165,6 +166,51 @@ def _spaces(envelope, drawings, openings, region_of_interest, mm_per_pt: float):
     return [g for g in joined if g.area * m2 >= MIN_SPACE_M2], whole
 
 
+def printed_at(names) -> list[tuple[str, Any]]:
+    from shapely.geometry import Point
+
+    return [(str(n[0]).strip(), Point(float(n[1]), float(n[2]))) for n in names or ()]
+
+
+def _no_name(region) -> bool:
+    return not region.get("labels") or "no name on plan" in str(region.get("display_name"))
+
+
+def _with_the_floor_under_the_bath(regions, spaces, printed, openings, mm_per_pt: float) -> list[dict[str, Any]]:
+    """A space the size of a bath, a bath's rim away from a bathroom, with no door and no name, is a bath. The floor goes on under it."""
+    import math
+
+    import shapely
+    from shapely.geometry import Polygon, box
+
+    from pb_residential_planted_ground import _with_shape
+
+    m2, out = (mm_per_pt / 1000.0) ** 2, list(regions)
+    doors = [box(*o["bounds_pdf_pts"]) for o in openings if len(o.get("bounds_pdf_pts") or ()) == 4]
+    for space in spaces:
+        corners = list(space.minimum_rotated_rectangle.exterior.coords)
+        sides = sorted(math.dist(a, b) * mm_per_pt for a, b in (corners[:2], corners[1:3]))
+        if not all(low <= side <= high for side, (low, high) in zip(sides, BATH_MM)) or any(space.covers(at) for _said, at in printed):
+            continue
+        if any(d.distance(space) * mm_per_pt <= BATH_RIM_MM for d in doors):
+            continue
+        rooms = [(Polygon(r["polygon_pdf_pts"]).buffer(0), k) for k, r in enumerate(out) if r.get("role") == "named_region" and len(r.get("polygon_pdf_pts") or ()) >= 3
+                 and {"BATHROOM", "ENSUITE"} & set(str(r.get("display_name")).split(" / "))]
+        room, k = min(rooms, key=lambda x: x[0].distance(space), default=(None, None))
+        if room is None or not 0 < (rim := room.distance(space)) * mm_per_pt <= BATH_RIM_MM:
+            continue
+        if room.buffer(1.2 * rim, join_style=2).intersection(space.exterior).length * mm_per_pt < 0.8 * sides[0]:
+            continue                                                         # it only touches at a corner
+        others = [Polygon(r["polygon_pdf_pts"]).buffer(0) for n, r in enumerate(out) if n != k and len(r.get("polygon_pdf_pts") or ()) >= 3 and _no_name(r)]
+        named = [Polygon(r["polygon_pdf_pts"]).buffer(0) for n, r in enumerate(out) if n != k and len(r.get("polygon_pdf_pts") or ()) >= 3 and not _no_name(r)]
+        bath = space.buffer(rim, join_style=2).difference(shapely.union_all(named))
+        whole = max(_polygons(shapely.union_all([room, bath]).buffer(0.3, join_style=2).buffer(-0.3, join_style=2)), key=lambda g: g.area)
+        out[k] = {**_with_shape(out[k], whole, m2), "room_basis": BASIS}
+        inside = [o for o in others if o.intersection(bath).area > MOSTLY * o.area]
+        out = [r for r in out if not _no_name(r) or len(r.get("polygon_pdf_pts") or ()) < 3 or not any(Polygon(r["polygon_pdf_pts"]).buffer(0).equals(o) for o in inside)]
+    return out
+
+
 def _rooms_of_the_spaces(regions, names, spaces, whole, m2: float, mm_per_pt: float) -> list[dict[str, Any]]:
     """On a sheet whose furniture was taken for walls, the rooms are the spaces themselves, each with the names printed in it."""
     import shapely
@@ -195,21 +241,21 @@ def rooms_between_their_walls(regions: Sequence[Mapping[str, Any]], names: Seque
     if not _applies(mm_per_pt) or envelope.get("status") != "CANDIDATE" or not envelope.get("outer_ring_pdf_pts"):
         return regions
     import shapely
-    from shapely.geometry import Point, Polygon
+    from shapely.geometry import Polygon
 
     from pb_residential_planted_ground import _with_shape
 
     m2 = (mm_per_pt / 1000.0) ** 2
     spaces, whole = _spaces(envelope, drawings, openings, region_of_interest, mm_per_pt)
     if (names and sum(g.area for g in spaces) >= MOSTLY * whole.area and _own_pen(drawings, envelope, region_of_interest, mm_per_pt) is not None):
-        return _rooms_of_the_spaces(regions, names, spaces, whole, m2, mm_per_pt)
+        return _with_the_floor_under_the_bath(_rooms_of_the_spaces(regions, names, spaces, whole, m2, mm_per_pt), spaces, printed_at(names), openings, mm_per_pt)
     shapes = {n: Polygon(r["polygon_pdf_pts"], [h for h in r.get("interior_hole_rings_pdf_pts") or () if len(h) > 2]).buffer(0)
               for n, r in enumerate(regions) if len(r.get("polygon_pdf_pts") or ()) >= 3}
     beyond = [g for s in shapes.values() for g in _polygons(s.difference(whole.buffer(2 * IN_LINE_MM / mm_per_pt, join_style=2))) if g.area * m2 >= MIN_PART_M2]
     places = [*spaces, *beyond]
     held = {n: [k for k, g in enumerate(places) if s.intersects(g) and s.intersection(g).area * m2 >= MIN_PART_M2] for n, s in shapes.items()}
     run_on = {n for n, where in held.items() if len(where) > 1 and regions[n].get("role") == "named_region"}
-    printed = [(str(n[0]).strip(), Point(float(n[1]), float(n[2]))) for n in names or ()]
+    printed = printed_at(names)
     # a bed or a bath read as a cupboard, and the hollow of a thick wall
     boxes = {n for n in shapes if str(regions[n].get("region_id")).startswith("cupboard-region") and not any(shapes[n].covers(at) for _said, at in printed)}
     gone = {n for n in boxes if all(shapes[n].intersection(g).area < 0.3 * shapes[n].area for g in spaces)
@@ -302,7 +348,7 @@ def rooms_between_their_walls(regions: Sequence[Mapping[str, Any]], names: Seque
             if not inside:
                 part["role"] = "unclassified_enclosed_region"
             new.append(part)
-    return new
+    return _with_the_floor_under_the_bath(new, spaces, printed, openings, mm_per_pt)
 
 
 __all__ = ["names_in_drawn_lettering", "openings_not_through_walls", "rooms_between_their_walls"]
