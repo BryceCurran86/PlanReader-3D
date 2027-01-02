@@ -144,3 +144,21 @@ def test_a_curve_three_degrees_out_of_true_still_finds_its_thin_wall():
     arc = SwingArc(turned(0, 34, 0), 820 / MM, turned(820 * math.cos(a), 34 + 820 * math.sin(a), 0), turned(820 * math.sin(a), 34 - 820 * math.cos(a), 0), 90.0, 7)
     (door,) = doors_at_solid_ends(sheet(thin), [arc], mm_per_pt=MM)
     assert abs(door["gap_width_mm"] - 820) < 8 and door["axis"] == "horizontal"
+
+
+def test_a_door_drawn_shut_in_its_frame_with_its_open_place_in_dashes():
+    import fitz
+    from pb_residential_doors_at_solid_ends import doors_drawn_shut
+
+    def pen(*p):
+        q = [fitz.Point(x / MM, y / MM) for x, y in p]
+        return {"type": "s", "color": (0, 0, 0), "fill": None, "width": 0.2, "items": [("l", a, b) for a, b in zip(q, q[1:])],
+                "rect": (min(a.x for a in q), min(a.y for a in q), max(a.x for a in q), max(a.y for a in q))}
+    leaf = pen((0, 0), (900, 0), (900, 40), (0, 40), (0, 0))
+    frame = [pen((-40, -100), (940, -100)), pen((-40, 140), (940, 140))]
+    dashes = [pen((x, y), (x, y + 40)) for x in (0, 40) for y in range(40, 860, 80)]
+    arc = SwingArc((0.0, 20 / MM), 900 / MM, (900 / MM, 20 / MM), (0.0, 920 / MM), 90.0, 7)
+    (door,) = doors_drawn_shut([leaf, *frame, *dashes], [arc], mm_per_pt=MM)
+    assert (round(door["gap_width_mm"]), round(door["measured_leaf_width_mm"]), round(door["wall_thickness_mm"]), door["axis"]) == (980, 900, 240, "horizontal")
+    solid_leaf = pen((0, 40), (0, 920), (40, 920), (40, 40), (0, 40))
+    assert not doors_drawn_shut([leaf, *frame, solid_leaf], [arc], mm_per_pt=MM), "a leaf drawn open in full is the common way, and its threshold is no second leaf"
