@@ -18,6 +18,8 @@ def _sheet(sizes_match=True, walls=1.42):
         lines.append(_line(x0, y, x0 + long, y, 0.7))
         words.append((x0 + long / 2 - 10, y - 9, x0 + long / 2 + 10, y - 1, str(10 * long if sizes_match else 5000)))
     lines += [_line(100, 690, 100, 704, 0.7), _line(150, 1000, 900, 1000, 0.7)]     # a line out to a wall, and a step
+    lines += [_line(100 + 30 * n, 1100, 120 + 30 * n, 1100, walls) for n in range(12)]                # a roof edge in dashes
+    lines += [_line(1100, 1110 + 30 * n, 1100, 1130 + 30 * n, walls) for n in range(3)]               # and round its corner
     return lines, words
 
 

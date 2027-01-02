@@ -2,7 +2,8 @@
 
 A wall is taken to be drawn at 0.7 pt or more. Where the walls are in a pen much heavier than that and the printed sizes stand along lines of a
 lighter one, each just as long as its size says, those lines are dimensions: read as walls, they close a grid of rooms round the house. They and
-the lines out to what they measure are left out of what the walls and rooms are read from. All else that pen draws stays, and no other sheet is touched.
+the lines out to what they measure are left out of what the walls and rooms are read from. So are lines
+drawn in dashes: a roof over, a floor below. All else stays, and no other sheet is touched.
 """
 from __future__ import annotations
 
@@ -12,6 +13,7 @@ from typing import Any
 
 READ_AS_WALL_PT = 0.7
 HEAVIER_BY = 1.6
+FEWEST_DASHES, FEWEST_BESIDE_OTHERS, LONGEST_GAP = 6, 3, 1.2
 WALL_FACES_M, FACE_MM, WALL_MM = 60.0, 600.0, (85.0, 450.0)
 FEWEST_SIZES, MOST_SIZES_SHARE = 30, 0.6
 LENGTH_AGREES_PT, ON_THE_LINE_PT, PAST_IT_PT = 1.5, 0.6, 14.0
@@ -103,6 +105,29 @@ def _dimension_lines(lines, words, mm_per_pt: float) -> set[int]:
     return set(np.flatnonzero(found | proved).tolist())
 
 
+def _dashes(lines) -> set[tuple[int, float, float, float]]:
+    """The strokes of a line drawn in dashes, one stroke each: many in a row, all but the ends as long as one another and close together."""
+    rows: dict[tuple[int, int], list] = {}
+    for line in set(lines):
+        rows.setdefault((line[0], round(line[1] * 2)), []).append(line)
+    runs = []
+    for row in rows.values():
+        row.sort(key=lambda line: line[2])
+        run = [row[0]]
+        for line in [*row[1:], None]:
+            if line is not None and 0 < line[2] - run[-1][3] < LONGEST_GAP * (run[-1][3] - run[-1][2]):
+                run.append(line)
+                continue
+            long = sorted(b - a for _x, _l, a, b in run)
+            runs.append((run, long, long[len(long) // 2]))
+            run = [line] if line is not None else []
+    even = lambda long, dash: sum(abs(v - dash) <= 0.1 * dash for v in long) >= 0.7 * len(long)
+    sure = [middle for run, long, middle in runs if len(run) >= FEWEST_DASHES and even(long, middle)]
+    # a short run is one of these where the sheet's sure ones have dashes of that length
+    return {line for run, long, middle in runs for line in run
+            if len(run) >= FEWEST_DASHES and even(long, middle) or len(run) >= FEWEST_BESIDE_OTHERS and any(even(long, dash) for dash in sure)}
+
+
 def without_dimension_lines(drawings: Sequence[Mapping[str, Any]], words: Sequence[Sequence[Any]], *, mm_per_pt: float) -> list | None:
     """``drawings`` without the dimension lines, or None where the sheet does not prove which pen draws them."""
     from pb_overseas_rooms import _applies
@@ -118,11 +143,15 @@ def without_dimension_lines(drawings: Sequence[Mapping[str, Any]], words: Sequen
     if not any(pen >= HEAVIER_BY * sizes and _wall_faces_m(lines, mm_per_pt) >= WALL_FACES_M for pen, lines in pens.items()):
         return None
     lines = pens[sizes]
-    goes = {lines[n] for n in _dimension_lines(lines, words, mm_per_pt)}
+    goes = {sizes: {lines[n] for n in _dimension_lines(lines, words, mm_per_pt)}}
+    for pen, drawn in pens.items():                                 # the roof over, or the floor below, in dashes of the walls' pen
+        if pen >= 0.97 * READ_AS_WALL_PT:
+            goes.setdefault(pen, set()).update(_dashes(drawn))
     out = []
     for d in drawings:
-        if "s" in str(d.get("type") or "") and round(float(d.get("width") or 0.0), 2) == sizes:
-            kept = [item for item in d.get("items") or () if item[0] != "l" or _as_a_line(item) not in goes]
+        away = goes.get(round(float(d.get("width") or 0.0), 2)) if "s" in str(d.get("type") or "") else None
+        if away:
+            kept = [item for item in d.get("items") or () if item[0] != "l" or _as_a_line(item) not in away]
             if not kept:
                 continue
             if len(kept) < len(d["items"]):
