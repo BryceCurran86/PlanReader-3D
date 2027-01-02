@@ -220,7 +220,7 @@ def panels_at_solid_ends(panels: Sequence[Mapping[str, Any]], drawings: Sequence
 def read_from_the_gaps(found: Mapping[str, Any]) -> int:
     """How many openings a reading found by the walls' own gaps: what stands between solid wall ends is found whichever way the sheet is read,
     so it says nothing of which reading saw the walls better."""
-    return sum(o.get("detector") != "swing_between_solid_wall_ends" and o.get("evidence_basis") != "panels_from_one_solid_wall_end_to_another" for o in found.get("openings") or ())
+    return sum(o.get("detector") not in ("swing_between_solid_wall_ends", "garage_bay_between_solid_wall_ends") and o.get("evidence_basis") != "panels_from_one_solid_wall_end_to_another" for o in found.get("openings") or ())
 
 
 LIGHT_MM = (200.0, 1300.0)

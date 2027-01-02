@@ -1,4 +1,6 @@
 """A garage whose solid walls leave wide bays nothing names: the bays are its doors, and a large garage with one is a room."""
+import fitz
+
 from pb_residential_garage_doors import garage_bays, garages_named, without_the_garage_below
 from pb_residential_room_cells import wall_cells
 
@@ -7,7 +9,7 @@ k = lambda v: v / MM
 
 
 def solid(x0, y0, x1, y1):
-    r = [k(v) for v in (x0, y0, x1, y1)]
+    r = fitz.Rect(*(k(v) for v in (x0, y0, x1, y1)))
     return {"type": "fs", "color": (0, 0, 0), "fill": (0, 0, 0), "width": 0.5, "rect": r, "items": [("re", r, 1)]}
 
 
@@ -33,6 +35,24 @@ def test_no_bays_without_the_garage_named_or_with_a_door_already_read_or_on_a_st
     assert garage_bays(WALLS, WORDS, mm_per_pt=MM, taken=[door]) == []
     above = [WORDS[0], word("MEZZANINE", 2000, 14000), (k(2000) + 57, k(14000), k(2000) + 85, k(14000) + 8, "PLAN", 0, 0, 1)]
     assert garage_bays(WALLS, above, mm_per_pt=MM) == []
+
+
+def test_a_bay_through_both_skins_of_a_wall_is_one_door():
+    outer = [solid(0, 11250, 4000, 11350), solid(7400, 11250, 8000, 11350), solid(11400, 11250, 16200, 11350)]
+    got = garage_bays([*WALLS, *outer], WORDS, mm_per_pt=MM)
+    assert [(round(o["gap_width_mm"]), round(o["wall_thickness_mm"])) for o in got] == [(3400, 250), (3400, 250)]
+
+
+def test_bays_are_left_to_the_doors_drawn_raised_and_do_not_choose_the_reading():
+    from pb_residential_doors_at_solid_ends import read_from_the_gaps
+
+    def leaf(x0, x1):
+        c = [(k(x0), k(11100)), (k(x1), k(11100)), (k(x1), k(8900)), (k(x0), k(8900))]
+        return {"type": "s", "color": (0, 0, 0), "width": 0.2, "dashes": "[] 0", "rect": (*c[3], *c[1]), "items": [("l", a, b) for a, b in zip(c, [*c[1:], c[0]])]}
+
+    bays = garage_bays(WALLS, WORDS, mm_per_pt=MM)
+    assert garage_bays([*WALLS, leaf(4000, 7400), leaf(8000, 11400)], WORDS, mm_per_pt=MM) == []
+    assert read_from_the_gaps({"openings": [{"detector": "wall_band_gap"}, *bays]}) == 1
 
 
 def test_a_garage_larger_than_any_room_counts_when_a_garage_door_is_in_its_wall():
