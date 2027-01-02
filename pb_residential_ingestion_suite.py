@@ -2556,6 +2556,9 @@ def trace_outlined_vector_floor_plan(
         from pb_overseas_rooms import names_in_drawn_lettering, openings_not_through_walls, rooms_between_their_walls
         drawn_openings = dict(drawn_openings, openings=openings_not_through_walls(
             drawn_openings.get("openings") or (), drw, exterior_wall_envelope, mm_per_pt=mm_per_pt, region_of_interest=(bx0, by0, bx1, by1)))
+        from pb_overseas_outer_openings import openings_in_the_outer_wall
+        drawn_openings = dict(drawn_openings, openings=openings_in_the_outer_wall(
+            drawn_openings.get("openings") or (), drw, exterior_wall_envelope, mm_per_pt=mm_per_pt, region_of_interest=(bx0, by0, bx1, by1)))
         regions = rooms_between_their_walls(regions, names_printed or names_in_drawn_lettering(room_anchors, all_tokens), drawn_openings["openings"], drw, exterior_wall_envelope,
                                             mm_per_pt=mm_per_pt, region_of_interest=(bx0, by0, bx1, by1))
         regions = corrected_rooms(regions, page_index, mm_per_pt)
@@ -2563,6 +2566,8 @@ def trace_outlined_vector_floor_plan(
         raised = garage_doors_shown_raised(drw, regions, drawn_openings.get("openings") or (), exterior_wall_envelope, mm_per_pt=mm_per_pt)
         if raised:
             drawn_openings = dict(drawn_openings, openings=corrected_openings([*(drawn_openings.get("openings") or ()), *raised], page_index, mm_per_pt, _drawn_lines))
+        from pb_overseas_outer_openings import garage_doors_once
+        drawn_openings = dict(drawn_openings, openings=garage_doors_once(drawn_openings.get("openings") or (), mm_per_pt=mm_per_pt))
         if drawn_openings.get("abstained_arcs"):
             from pb_residential_swings_not_doors import shower_screens
             drawn_openings = dict(drawn_openings, abstained_arcs=shower_screens(drawn_openings["abstained_arcs"], regions, drw, mm_per_pt))
