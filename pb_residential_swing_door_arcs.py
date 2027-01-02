@@ -415,9 +415,46 @@ def _doors_drawn_part_open(curves: Sequence[tuple], drawings: Sequence[Mapping[s
     return out
 
 
+PIECE_DEG, PIECES_MEET_PT = 8.0, 0.5
+
+
+def _drawn_in_pieces(pieces: Sequence[tuple[int, list[tuple[float, float]], float]], lo: float, hi: float) -> list[SwingArc]:
+    """Swings whose curve is drawn as two or three strokes, each too short to be one: they meet end to end and lie on one circle."""
+    left, out = [([i], list(pts), r) for i, pts, r in pieces], []
+    while left:
+        ids, pts, r = left.pop(0)
+        grown = True
+        while grown and len(ids) < 3:
+            grown = False
+            for other in left:
+                if abs(other[2] - r) > 0.05 * r:
+                    continue
+                q = other[1]
+                ways = [(pts, q), (pts, q[::-1]), (pts[::-1], q), (pts[::-1], q[::-1])]
+                meet = [(a, b) for a, b in ways if math.dist(a[-1], b[0]) <= PIECES_MEET_PT]
+                if len(meet) != 1:
+                    continue
+                joined = meet[0][0] + meet[0][1][1:]
+                fit = _fit_circle(joined)
+                if fit is None or fit[3] > 0.5 * MAX_FIT_RESIDUAL_FRACTION * fit[2] or _sweep_deg(fit[0], fit[1], joined) > MAX_SWEEP_DEG:
+                    continue
+                ids, pts, r = ids + other[0], joined, fit[2]
+                left.remove(other)
+                grown = True
+                break
+        if len(ids) < 2:
+            continue
+        cx, cy, r, _rms = _fit_circle(pts)
+        sweep = _sweep_deg(cx, cy, pts)
+        if lo <= r <= hi and MIN_SWEEP_DEG <= sweep <= MAX_SWEEP_DEG:
+            out.append(SwingArc((cx, cy), r, pts[0], pts[-1], sweep, ids[0], tuple(ids)))
+    return out
+
+
 def _swing_arcs(drawings: Sequence[Mapping[str, Any]], mm_per_pt: float, lightest: float = 0.45) -> list[SwingArc]:
     arcs: list[SwingArc] = []
     part_open: list[tuple] = []
+    pieces: list[tuple[int, list[tuple[float, float]], float]] = []
     lo, hi = MIN_LEAF_MM / mm_per_pt, MAX_LEAF_MM / mm_per_pt
     for idx, pts in path_chains(drawings, lightest):
         if len(pts) < MIN_CHAIN_VERTICES and not any(
@@ -433,6 +470,8 @@ def _swing_arcs(drawings: Sequence[Mapping[str, Any]], mm_per_pt: float, lightes
         if not lo <= r <= hi or rms > MAX_FIT_RESIDUAL_FRACTION * r:
             continue
         sweep = _sweep_deg(cx, cy, pts)
+        if PIECE_DEG <= sweep < MIN_SWEEP_DEG:
+            pieces.append((idx, list(pts), r))
         if PART_OPEN_DEG <= sweep < MIN_SWEEP_DEG:
             part_open.append(((cx, cy), r, pts[0], pts[-1], idx))
         if not MIN_SWEEP_DEG <= sweep <= MAX_SWEEP_DEG:
@@ -449,7 +488,9 @@ def _swing_arcs(drawings: Sequence[Mapping[str, Any]], mm_per_pt: float, lightes
         if not MIN_SWEEP_DEG <= sweep <= MAX_SWEEP_DEG:
             continue
         arcs.append(SwingArc((cx, cy), r, pts[0], pts[-1], sweep, members[0], tuple(members)))
-    return arcs + _doors_drawn_part_open(part_open, drawings)
+    whole = _drawn_in_pieces(pieces, lo, hi)
+    used = {i for a in whole for i in a.paths}
+    return arcs + whole + _doors_drawn_part_open([c for c in part_open if c[4] not in used], drawings)
 
 
 @once_per_drawing

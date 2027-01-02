@@ -112,3 +112,18 @@ def test_a_swing_at_a_gap_nothing_was_read_in_is_still_a_missed_door():
     left = [{"centre_pdf_pts": list(arc.centre), "swing_ends_pdf_pts": [list(arc.start), list(arc.end)], "reason": "wall_gap_wider_than_leaf_without_drawn_sidelight"}]
     assert swings_accounted_for(left, gap, [], [], MM)[0]["reason"] == left[0]["reason"]
     assert swings_accounted_for(left, [{**gap[0], "opening_category": "door"}], [], [], MM)[0]["reason"] == "opening_already_read"
+
+
+def test_a_swing_drawn_in_two_strokes_is_one_swing():
+    from pb_residential_swing_door_arcs import find_swing_arcs
+
+    def found(second_radius=23.0):
+        page = fitz.open().new_page(width=200, height=200)
+        at = lambda deg, r: (100 + r * math.cos(math.radians(deg)), 100 + r * math.sin(math.radians(deg)))
+        page.draw_polyline([at(d, 23.0) for d in (0, 11, 22, 33, 45)])
+        page.draw_polyline([at(d, second_radius) for d in (45, 56, 67, 78, 90)])
+        return find_swing_arcs(page.get_drawings(), MM)
+
+    (arc,) = found()
+    assert abs(arc.radius_pt - 23.0) < 0.2 and abs(arc.sweep_deg - 90) < 2 and len(arc.paths) == 2
+    assert not found(second_radius=27.0)
