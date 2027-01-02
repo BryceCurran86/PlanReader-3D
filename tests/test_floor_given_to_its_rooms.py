@@ -156,3 +156,35 @@ def test_unnamed_floor_reached_only_through_an_open_passage_is_part_of_the_room_
     (joined,) = read("open_passage")
     assert abs(joined["area_m2"] - (32.0 + 15.04 + 0.1)) < 0.2                             # both floors and the threshold, not the wall between
     assert read("door")[0]["area_m2"] < 32.1                                               # a door closes a room of its own: left for review
+
+
+def test_a_table_with_floor_all_round_it_is_no_cupboard():
+    table = [line(150, 100, 250, 100), line(250, 100, 250, 160), line(250, 160, 150, 160), line(150, 160, 150, 100)]
+    table += [line(147, 97, 253, 97), line(253, 97, 253, 163), line(253, 163, 147, 163), line(147, 163, 147, 97)]
+    bed = {**room(0, 0, 400, 300), "interior_hole_rings_pdf_pts": [[[146, 96], [254, 96], [254, 164], [146, 164]]]}
+    bed["area_m2"] -= 108 * 68 * 0.0004
+    out = given([bed], table)
+    assert [r["display_name"] for r in out] == ["BED 1"]
+    unnamed = {**bed, "role": "unclassified_enclosed_region", "labels": [], "display_name": "Unlabelled region"}
+    assert not [r for r in given([unnamed], table) if r["display_name"].startswith("CUPBOARD")]
+
+
+def door(x0, y0, x1, y1, n):
+    return {"opening_id": n, "opening_category": "door", "bounds_pdf_pts": [x0, y0, x1, y1]}
+
+
+def test_a_closed_space_three_rooms_open_into_is_the_hall_between_them():
+    rooms = [room(0, 0, 130, 200), room(136, 0, 264, 200, "r2"), room(270, 0, 400, 200, "r3")]
+    walls = [line(0, 200, 400, 200), line(0, 206, 400, 206), line(0, 200, 0, 206), line(400, 200, 400, 206)]
+    walls += [line(x, 0, x, 200) for x in (130, 136, 264, 270)]
+    doors = [door(x, 200, x + 41, 206, f"d{x}") for x in (40, 180, 310)]
+    read = lambda some: floor_given_to_its_rooms(OUTER, rooms, [], walls, some, mm_per_pt=MM, wall_stroke_pt=1.0)
+    (hall,) = [r for r in read(doors) if r["display_name"].startswith("HALL")]
+    assert abs(hall["area_m2"] - 400 * 94 * 0.0004) < 0.3
+    assert len(read(doors[:2])) == 3
+
+
+def test_a_basements_thick_wall_is_not_floor_and_a_passage_beside_it_is():
+    ring = {"status": "CANDIDATE", "outer_ring_pdf_pts": [[0, 0], [1000, 0], [1000, 800], [0, 800]]}
+    assert unread_floor(ring, [room(30, 30, 970, 770)], MM) == []                       # 600 mm of concrete all round
+    assert sum(u["area_m2"] for u in unread_floor(ring, [room(30, 30, 920, 770)], MM)) > 10

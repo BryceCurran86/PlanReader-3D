@@ -27,6 +27,7 @@ from pb_carpentry_trade_authority import (
     CarpentryElementSpec,
     calculate_wall_framing_items,
 )
+from pb_residential_doors_at_solid_ends import NOT_MISSED
 from pb_residential_materials_measurements import (
     MIN_FLOORING_EXTENSION_MM,
     compute_independent_residential_measurements,
@@ -935,7 +936,7 @@ def build_discrepancy_review_checklist(evidence: Mapping[str, Any]) -> dict[str,
     if drawn.get("sliding_panels_without_a_name"):
         rows = drawn["sliding_panels_without_a_name"]
         items.append({"category": "sliding_panels_without_a_name", "detail": f"{len(rows)} sets of sliding panels have nothing printed to say whether they are a door, robe or window ({', '.join(str(round(r['gap_width_mm'])) for r in rows)} mm wide); name them before using wall areas"})
-    if missed := [a for a in drawn.get("abstained_arcs") or () if a.get("reason") not in ("cupboard_door", "no_leaf_drawn", "pivot_screen", "small_part_open_leaf", "shower_screen")]:
+    if missed := [a for a in drawn.get("abstained_arcs") or () if a.get("reason") not in ("cupboard_door", "no_leaf_drawn", "pivot_screen", "small_part_open_leaf", "shower_screen", *NOT_MISSED)]:
         items.append({"category": "door_swings_without_a_doorway", "detail": f"{len(missed)} of {drawn.get('swing_arc_count')} drawn door swings could not be tied to one doorway"})
     walls = ((evidence.get("unified_nine_trade_takeoff") or {}).get("measurements") or {}).get("wall_measurements") or {}
     if walls.get("exterior_perimeter_basis") == "outer_wall_line_not_traced":

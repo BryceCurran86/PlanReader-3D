@@ -111,6 +111,11 @@ def garage_doors_shown_raised(drawings: Sequence[Mapping[str, Any]], regions: Se
                     lo, hi = sorted((inside, outside))
                     bounds = (p, lo, q, hi) if axis == 0 else (lo, p, hi, q)
                     door = box(*bounds)
+                    gap = next((o for o in openings if o.get("opening_category") == "open_passage" and not o.get("label") and len(o.get("bounds_pdf_pts") or ()) == 4
+                                and box(*o["bounds_pdf_pts"]).buffer(60.0 * mm).intersects(door) and abs(float(o.get("gap_width_mm") or 0.0) - (q - p) * mm_per_pt) <= 150.0), None)
+                    if gap is not None and not any(o["opening_id"] == gap.get("opening_id") for o in out):       # read as a gap with no door: this is its door
+                        out.append({**gap, "opening_category": "garage_door", "named_by": "GARAGE", "evidence_basis": "raised_door_drawn_in_the_garage"})
+                        continue
                     if any(t.buffer(60.0 * mm).intersects(door) for t in [*taken, *(box(*o["bounds_pdf_pts"]) for o in out)]):
                         continue
                     out.append({

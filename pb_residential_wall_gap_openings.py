@@ -795,6 +795,76 @@ def tagged_windows_in_drawn_walls(drawings, *, mm_per_pt: float, words, region_o
     return out
 
 
+SCAN_TAGS = ((re.compile(r"W\d{1,3}[A-Z]?"), "window"), (re.compile(r"(?:SD|SGD|SL)\d{1,3}[A-Z]?"), "sliding_door"), (re.compile(r"(?:RD|GD)\d{1,3}[A-Z]?"), "garage_door"))
+HEAVY_PT, FINER = 0.6, 0.78
+
+
+def tagged_openings_in_redrawn_walls(drawings, *, mm_per_pt: float, words, region_of_interest, taken=()) -> list[dict[str, Any]]:
+    """Windows on a plan that was a picture, where the lines of the glass have run together.
+
+    What a picture still shows is the wall: heavy lines on both faces, a line across it at each end of the window, and between those two lines
+    one face or both drawn finer, or not as a line at all. With the window's printed tag beside it, that is the window.
+    """
+    pt = 1.0 / mm_per_pt
+    table = [(w, ax, level, lo, hi) for w, ax, level, lo, hi, _i in _axis_segments(drawings, set())]
+    found: dict[tuple, tuple] = {}
+    for word in words or ():
+        tag = re.sub(r"[\s-]", "", str(word[4]).upper())
+        kind = next((k for rule, k in SCAN_TAGS if rule.fullmatch(tag)), None)
+        if kind is None:
+            continue
+        at = ((float(word[0]) + float(word[2])) / 2, (float(word[1]) + float(word[3])) / 2)
+        most = MAX_GAP_MM if kind != "window" else MAX_WINDOW_MM
+        best = None
+        for axis in (0, 1):
+            along, off = at[axis], at[1 - axis]
+            reach, deep = (most + 500.0) * pt, (TAG_AROUND_PLAN_MM + MAX_WALL_MM) * pt
+            faces = [s for s in table if s[1] == axis and abs(s[2] - off) <= deep and s[4] > along - reach and s[3] < along + reach]
+            ends = [s for s in table if s[1] != axis and abs(s[2] - along) <= reach and s[0] >= 0.45
+                    and MIN_WALL_MM <= (s[4] - s[3]) * mm_per_pt <= MAX_WALL_MM + 100.0 and min(abs(s[3] - off), abs(s[4] - off)) <= deep]
+
+            def pen(level: float, where: float) -> float:
+                return max((w for w, _a, lv, lo, hi in faces if abs(lv - level) <= 35.0 * pt and lo - 0.2 <= where <= hi + 0.2), default=0.0)
+
+            for _w, _a, p, p0, p1 in ends:
+                if p > along:
+                    continue
+                for _v, _b, q, q0, q1 in ends:
+                    b0, b1 = max(p0, q0), min(p1, q1)
+                    wide, thick = (q - p) * mm_per_pt, (b1 - b0) * mm_per_pt
+                    if q < along or not MIN_WINDOW_MM <= wide <= most or not MIN_WALL_MM <= thick <= MAX_WALL_MM:
+                        continue
+                    near = 0.0 if b0 <= off <= b1 else min(abs(off - b0), abs(off - b1))
+                    if near > TAG_AROUND_PLAN_MM * pt:
+                        continue
+                    past = [(pen(b0, x), pen(b1, x)) for x in (p - 130.0 * pt, q + 130.0 * pt)]
+                    if min(min(pair) for pair in past) < HEAVY_PT:
+                        continue
+                    usual = [min(pair[side] for pair in past) for side in (0, 1)]
+                    points = [p + (q - p) * k / 25.0 for k in range(1, 25)]
+                    open_there = [any(pen(b, x) <= FINER * u for b, u in ((b0, usual[0]), (b1, usual[1]))) for x in points]
+                    if sum(open_there) < 0.85 * len(points):
+                        continue
+                    key = (round(near * mm_per_pt / 150.0), -round(q - p, 1))
+                    if best is None or key < best[0]:
+                        best = (key, axis, (p, b0, q, b1) if axis == 0 else (b0, p, b1, q), sum(pen(b, (p + q) / 2) > 0 for b in (b0, b1)))
+        if best is not None and (region_of_interest is None or _centre_inside(best[2], region_of_interest, MAX_WALL_MM * pt)):
+            spot = tuple(round(v) for v in best[2])
+            if spot not in found or best[0] < found[spot][0]:
+                found[spot] = (best[0], tag, kind, best[1], best[2], best[3])
+    out: list[dict[str, Any]] = []
+    for _key, tag, kind, axis, box, lines in sorted(found.values(), key=lambda r: (r[0], r[1])):
+        if any(_boxes_meet(box, o) for o in [*taken, *(r["bounds_pdf_pts"] for r in out)]):
+            continue
+        out.append({
+            "axis": "horizontal" if axis == 0 else "vertical", "bounds_pdf_pts": [round(v, 3) for v in box],
+            "gap_width_mm": round((box[2 + axis] - box[axis]) * mm_per_pt, 1), "wall_thickness_mm": round((box[3 - axis] - box[1 - axis]) * mm_per_pt, 1),
+            "glazing_line_count": lines, "inner_line_intervals_pdf_pts": [], "gap_kind": "glazed" if kind != "garage_door" else "wide_doorway",
+            "label": tag, "tag_bound": True, "opening_category": kind, "evidence_basis": "printed_tag_beside_a_break_in_the_wall_of_a_picture",
+        })
+    return out
+
+
 WALL_LAYERS_CUT = 2
 
 
@@ -1213,6 +1283,7 @@ def windows_cut_into_solid_walls(drawings, *, mm_per_pt: float, taken=()) -> lis
 
     The dark fill runs on behind the window, so there is no gap in it to find. The strip must lie in the wall, the wall must
     run on past both its ends, and at least two lines must run the length of the strip, with a line across it at an end.
+    A strip painted over the wall's whole depth is a window too when its glass is a line down the middle of it.
     """
     if not mm_per_pt or mm_per_pt <= 0:
         return []
@@ -1257,6 +1328,20 @@ def windows_cut_into_solid_walls(drawings, *, mm_per_pt: float, taken=()) -> lis
                 "evidence_basis": "white_strip_with_frame_lines_cut_into_a_solid_wall",
             })
             break
+        else:
+            same = [(w_lo, w_hi) for w, w_axis, w_lo, w_hi, c0, c1 in walls if w < i and w_axis == axis and abs(c0 - b0) <= 0.8 and abs(c1 - b1) <= 0.8]
+            runs_on = any(p <= lo - 45.0 / mm and q >= lo for p, q in same) and any(q >= hi + 45.0 / mm and p <= hi for p, q in same)
+            third = (b1 - b0) / 3.0
+            glass = any(ax == axis and b0 + third <= level <= b1 - third and p <= lo + 0.5 and q >= hi - 0.5 and q - p <= (hi - lo) + 1.5
+                        for _t, ax, level, p, q, _i in lines)
+            box = (lo, b0, hi, b1) if axis == 0 else (b0, lo, b1, hi)
+            if drawings[i].get("color") is not None and runs_on and glass and not any(_boxes_meet(box, t) for t in [*taken, *(o["bounds_pdf_pts"] for o in out)]):
+                out.append({
+                    "axis": "horizontal" if axis == 0 else "vertical", "bounds_pdf_pts": [round(v, 3) for v in box],
+                    "gap_width_mm": round((hi - lo) * mm, 1), "wall_thickness_mm": round((b1 - b0) * mm, 1),
+                    "glazing_line_count": 1, "inner_line_intervals_pdf_pts": [], "gap_kind": "glazed",
+                    "evidence_basis": "white_strip_over_a_solid_wall_with_its_glass_down_the_middle",
+                })
     return out
 
 
@@ -1979,6 +2064,14 @@ def _what_they_are(abstained, arcs, drawings, mm_per_pt) -> list[dict[str, Any]]
             for k, x in enumerate(abstained)]
 
 
+def _accounted_for(abstained, openings, arcs, drawings, words, mm_per_pt) -> list[dict[str, Any]]:
+    from pb_residential_doors_at_solid_ends import swings_accounted_for
+
+    ends = {k: a for k, x in enumerate(abstained) for a in arcs if math.dist(a.centre, x["centre_pdf_pts"]) < 0.01}
+    return swings_accounted_for([dict(x, swing_ends_pdf_pts=[[round(v, 3) for v in e] for e in (ends[k].start, ends[k].end)]) if k in ends and not x.get("swing_ends_pdf_pts") else x
+                                 for k, x in enumerate(abstained)], openings, drawings, words, mm_per_pt)
+
+
 def still_unnamed(panels, openings, mm_per_pt) -> list[dict[str, Any]]:
     """The panels no reader has placed as an opening: one that lies along them for most of their length has."""
     near = 100.0 / mm_per_pt if mm_per_pt else 0.0
@@ -2002,6 +2095,7 @@ def detect_drawn_plan_openings(
     solid_walls: Sequence[Any] = (),
     scheduled_widths: Mapping[str, float] | None = None,
     second_look: bool = True,
+    from_a_scan: bool = False,
 ) -> dict[str, Any]:
     """Doors, windows, sliders and open passages from drawn ink, one per gap.
 
@@ -2245,6 +2339,17 @@ def detect_drawn_plan_openings(
         words=[w for w in [*words, *tag_words] if not _tag_already_served(w, read_so_far, TAG_BESIDE_WALL_MM / mm_per_pt)],
         tag_re=_DOOR_TAG_RE, category="door",
     )
+    if from_a_scan:
+        read_so_far = [o["bounds_pdf_pts"] for o in [*(doors.get("openings") or ()), *others]]
+        others += tagged_openings_in_redrawn_walls(
+            drawings, mm_per_pt=mm_per_pt, region_of_interest=region_of_interest, taken=read_so_far,
+            words=[w for w in [*words, *tag_words] if not _tag_already_served(w, read_so_far, TAG_BESIDE_WALL_MM / mm_per_pt)])
+        from pb_residential_picture_frames import frames_in_redrawn_walls
+
+        read_so_far = [o["bounds_pdf_pts"] for o in [*(doors.get("openings") or ()), *others]]
+        others += frames_in_redrawn_walls(
+            _axis_segments(drawings, set()), mm_per_pt=mm_per_pt, region_of_interest=region_of_interest, taken=read_so_far, tags=SCAN_TAGS,
+            words=[w for w in [*words, *tag_words] if not _tag_already_served(w, read_so_far, TAG_BESIDE_WALL_MM / mm_per_pt)])
     others += tagged_gaps_in_solid_walls(
         [w for w in solid_walls if _centre_inside(w.bounds, region_of_interest, max(w.bounds[2] - w.bounds[0], w.bounds[3] - w.bounds[1]))],
         mm_per_pt=mm_per_pt, words=tag_words, taken=[o["bounds_pdf_pts"] for o in [*(doors.get("openings") or ()), *others]],
@@ -2467,6 +2572,23 @@ def detect_drawn_plan_openings(
         others += doorways_in_a_glass_frame([s[:5] for s in _axis_segments(drawings, set())], loose, mm_per_pt=mm_per_pt,
                                             glass=[o["bounds_pdf_pts"] for o in others if o["opening_category"] == "window"],
                                             taken=[o["bounds_pdf_pts"] for o in [*(doors.get("openings") or ()), *others]])
+        if angled_walls:             # a turned copy of the sheet is read for its square walls alone
+            from pb_residential_doors_at_solid_ends import doors_at_solid_ends
+
+            hung = [g for g in doors_at_solid_ends(drawings, loose, mm_per_pt=mm_per_pt, taken=[o["bounds_pdf_pts"] for o in [*(doors.get("openings") or ()), *others]])
+                    if _centre_inside(g["bounds_pdf_pts"], region_of_interest, MAX_WALL_MM / mm_per_pt)]
+            others += hung
+            abstained = [x for x in abstained if not any(math.dist(g["hinge_pdf_pts"][0], x["centre_pdf_pts"]) < 0.01 for g in hung)]
+    if mm_per_pt and unnamed_panels:
+        from pb_residential_doors_at_solid_ends import panels_at_solid_ends
+
+        others += panels_at_solid_ends(still_unnamed(unnamed_panels, [*(doors.get("openings") or ()), *others], mm_per_pt), drawings, [*words, *tag_words], mm_per_pt=mm_per_pt)
+    if mm_per_pt and (loose := [a for a in arcs if any(math.dist(a.centre, x["centre_pdf_pts"]) < 0.01 for x in abstained)]):
+        from pb_residential_doors_at_solid_ends import doors_beside_their_side_window
+
+        others = doors_beside_their_side_window(others, loose, drawings, mm_per_pt=mm_per_pt)
+        placed = [o["hinge_pdf_pts"][0] for o in others if o.get("evidence_basis") == "a_door_and_its_side_window_in_one_gap" and o.get("hinge_pdf_pts")]
+        abstained = [x for x in abstained if not any(math.dist(h, x["centre_pdf_pts"]) < 0.01 for h in placed)]
     for k, g in enumerate(others, 1):
         g["opening_id"] = f"gap-opening-{k:03d}"
     openings = list(doors.get("openings") or ()) + others
@@ -2493,7 +2615,7 @@ def detect_drawn_plan_openings(
         "swing_arc_count": doors.get("arc_count", 0),
         "wall_line_reading": {"stroke_pt": round(weight, 3), "source_wall_layers_only": wall_paths is not None,
                               "swings_closed": closed, "swings_closed_at_default": first_closed},
-        "abstained_arcs": _what_they_are(abstained, arcs, drawings, mm_per_pt),
+        "abstained_arcs": _accounted_for(_what_they_are(abstained, arcs, drawings, mm_per_pt), openings, arcs, drawings, [*words, *tag_words], mm_per_pt),
         "not_covered": ["cavity_sliders_without_gap"],
         "one_record_per_gap": True,
         "review_only": True, "quantity_authorized": False, "commercial_publishable": False,

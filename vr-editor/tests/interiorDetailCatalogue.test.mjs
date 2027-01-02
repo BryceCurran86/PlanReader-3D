@@ -5,7 +5,7 @@ import {ITEM_CATALOGUE,itemCanRotate} from "../src/itemCatalogue.ts";
 import {createCatalogueFixture} from "../src/catalogueFixtures.ts";
 import {contextChoices} from "../src/contextFinishes.ts";
 test("appliance catalogue options render bounded named parts and compatible finishes",()=>{
- for(const shape of ["oven","fridge","dishwasher","cooktop","shower-screen"]){
+ for(const shape of ["oven","fridge","dishwasher","washer", "wall-cabinet","cooktop","shower-screen"]){
   const entries=ITEM_CATALOGUE.filter(i=>i.visual.kind==="fixture"&&i.visual.shape===shape);
   assert.ok(entries.length>=2,shape);
   const item=entries[0],target=item.targets[0],{group,worktop}=createCatalogueFixture(item.visual,target);

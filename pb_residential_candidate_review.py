@@ -288,6 +288,12 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
     # height sheets with OCR (label-paired figures only, never a default).
     height_ocr=_height_ocr_engine() if result.get("trace_method")=="outlined_vector_cad_review" else None
     heights=extract_floor_and_ceiling_heights(source,evidence_page_indices=height_pages,ocr_engine=height_ocr,floor_plan_page_index=page_index).to_dict()
+    if heights.get("ceiling_height_mm") is None and heights.get("plate_height_mm") is None and not heights.get("evidence_notes"):
+        from pb_residential_heights_ceilings import ceiling_height_lettered_as_lines
+        lettered,lettered_on=ceiling_height_lettered_as_lines(source,_height_ocr_engine())
+        if lettered is not None:
+            heights.update(status="AUTHENTICATED",ceiling_height_mm=lettered,ceiling_height_basis="ceiling_height_lettered_on_the_elevations",
+                           evidence_pages=tuple(sorted({*heights.get("evidence_pages",()),*lettered_on})))
     def _audit_openings(found):
         return build_opening_completeness_audit(
             found,result.get("rejected_openings",()),
@@ -561,6 +567,11 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
     # cornice follows the lined walls: zones inside an open-plan room and outdoor spaces have none of their own
     bare=[str(row["region_id"]) for row in wall_m_nt.get("spaces_without_internal_lining") or ()]
     bare_footprint=storey_footprint(outer_wall, result.get("regions") or (), scale, with_decks=False)
+    whole_footprint=storey_footprint(outer_wall, result.get("regions") or (), scale)
+    from pb_residential_storeys_on_one_sheet import standing_over
+    beside,beside_bare=standing_over(result,whole_footprint),standing_over(result,bare_footprint)      # two storeys drawn beside each other
+    if beside and beside_bare:
+        whole_footprint,bare_footprint=beside[0].union(beside[1]),beside_bare[0].union(beside_bare[1])
     roof_exterior=extract_and_measure_roof_exterior_envelope(
         source,
         regions=included,
@@ -576,7 +587,7 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         external_wall_gross_area_m2=wall_m_nt.get("external_wall_gross_area_m2"),
         exterior_perimeter_m=wall_m_nt.get("exterior_perimeter_m"),
         ocr_eave_widths_mm=ocr_eave_widths_of_outlined_pages(source, height_pages, height_ocr) if height_ocr is not None else (),
-        footprint=storey_footprint(outer_wall, result.get("regions") or (), scale),
+        footprint=whole_footprint,
         footprint_without_decks=bare_footprint,
         storey=storey,
         outer_wall_unread=wall_m_nt.get("exterior_perimeter_basis") == "outer_wall_line_not_traced",
@@ -645,10 +656,14 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
     slab_under = rd.get("building_envelope_plan_m2")
     if slab_under and bare_footprint is not None:
         slab_under = float(slab_under) - storey_footprint(outer_wall, result.get("regions") or (), scale).difference(bare_footprint).area * (float(scale) / 1000.0) ** 2
+    slab_edge_m = wall_m_nt.get("exterior_perimeter_m")
+    if beside and beside_bare:          # the slab is under the lower one
+        slab_under = beside_bare[0].area * (float(scale) / 1000.0) ** 2
+        slab_edge_m = round(beside_bare[0].length * float(scale) / 1000.0, 3)
     slab_sw = extract_and_measure_slab_and_siteworks(
         source,
         building_envelope_plan_m2=slab_under if on_ground else None,
-        exterior_perimeter_m=wall_m_nt.get("exterior_perimeter_m") if on_ground else None,
+        exterior_perimeter_m=slab_edge_m if on_ground else None,
         outdoor_covered_zones_m2=rd.get("outdoor_covered_zones_m2"),
         garage=None if on_ground else garage_to_the_outside(storey_footprint(outer_wall,result.get("regions") or (),scale),result.get("regions") or (),scale),
     )
@@ -664,7 +679,8 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         total_ceiling_m2=(nine_trade_takeoff.get("measurements") or {}).get("total_ceiling_area_m2"),
         garage_ceiling_m2=garage_ceil_m2,
         external_wall_net_m2=wall_m_nt.get("external_wall_net_area_m2"),
-        gable_evidenced=bool((rd.get("gables") or {}).get("gable_evidenced")),
+        gable_evidenced=bool((rd.get("gables") or {}).get("gable_evidenced")) or (rd.get("roof_entered") or {}).get("shape")=="gable",
+        one_plane=(rd.get("roof_entered") or {}).get("shape") in ("skillion","flat"),
         roof_parts=rd.get("roof_pieces"),
     )
     wt_split = compute_wall_tiling_painting_and_cladding_split(
@@ -687,6 +703,11 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         plan_mm = float(result.get("mm_per_pt") or scale)
         try:
             with fitz.open(source) as _plan_doc:
+                if result.get("structural_wall_segments_pdf_pts"):           # looked at again now that the rooms are settled: what stands inside one may be its furniture
+                    from pb_residential_wall_segments import without_furniture
+                    from pb_shared_native_vector_inventory import shared_native_drawings
+                    result["structural_wall_segments_pdf_pts"] = without_furniture(
+                        result["structural_wall_segments_pdf_pts"], rooms_read, result.get("exterior_wall_envelope"), plan_mm, shared_native_drawings(_plan_doc[page_index]))
                 fixtures_on_plan = fixtures_drawn_on(_plan_doc[page_index], rooms_read, plan_mm, result.get("structural_wall_segments_pdf_pts"), result.get("ocr_words"))
         except Exception:
             logging.getLogger(__name__).exception("the fittings drawn on sheet %s were not read", page_index + 1)
@@ -885,7 +906,8 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         stands_on_a_storey=bool((storey or {}).get("storey_below")),
         bulkheads=features.get("keyed_bulkheads"),niches=niches_on_the_plan(words),
         printed_outdoors=outdoors_with_printed_areas(words,consolidated_regions,outer_wall,mm_per_pt=scale),stands_on_the_ground=on_ground,
-        floor_above_past_m2=floor_above_past_this_one_m2(storey_footprint(outer_wall,result.get("regions") or (),scale),storey,scale),
+        floor_above_past_m2=floor_above_past_this_one_m2(beside[0],{"outline_above":beside[1]},scale) if beside and beside_bare else
+            floor_above_past_this_one_m2(storey_footprint(outer_wall,result.get("regions") or (),scale),storey,scale),
         storeys_in_building=int((storey or {}).get("storeys_in_building") or 0),
         basement_past_the_floor_above_m2=basement_past_the_floor_above_m2(storey_footprint(outer_wall,result.get("regions") or (),scale),storey,scale),
         under_ground=bool((storey or {}).get("under_ground")))

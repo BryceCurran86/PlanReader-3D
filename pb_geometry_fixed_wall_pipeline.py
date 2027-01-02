@@ -1,5 +1,7 @@
 """Ordered source-native candidate geometry: no wall mutation after hash binding."""
 from collections import defaultdict
+from contextlib import contextmanager
+from contextvars import ContextVar
 from hashlib import sha256
 import json
 import re
@@ -362,7 +364,7 @@ def _run_with_scans_as_lines(source,*,expected_source_sha256=None,progress=lambd
     if expected_source_sha256 is not None and expected_source_sha256!=digest: raise ValueError('registered_source_digest_mismatch')
     with TemporaryDirectory(prefix='scans-as-lines-') as folder:
         copy=Path(folder)/'redrawn.pdf'; copy.write_bytes(redrawn)
-        with pages_from_scans(drawn): report=_run_with_british_sheets(copy,progress=progress)
+        with pages_from_scans(drawn,payload): report=_run_with_british_sheets(copy,progress=progress)
     copy_digest=sha256(redrawn).hexdigest(); report=with_original_digest(report,copy_digest,digest)
     report['scans_redrawn']={'basis':'ink_of_the_picture_redrawn_as_lines','redrawn_copy_sha256':copy_digest,
                              'sheets':[{'page_index':n,**drawn[n]} for n in sorted(drawn)]}
@@ -377,7 +379,29 @@ def run_ordered_geometry(pdf_path, *, expected_source_sha256=None, progress=lamb
         return _run_registered_document(pdf_path,expected_source_sha256=expected_source_sha256,progress=progress)
 
 
+_PLANS_NAMED=ContextVar('floor_plans_named',default=frozenset())
+
+
+@contextmanager
+def floor_plans_named(page_indices):
+    """Pages the estimator says are the floor plans, used only in a set where no sheet says it is one."""
+    token=_PLANS_NAMED.set(frozenset(int(i) for i in page_indices or ()))
+    try: yield
+    finally: _PLANS_NAMED.reset(token)
+
+
 def _run_registered_document(pdf_path, *, expected_source_sha256=None, progress=lambda stage:None):
+    """A document of one sheet that names itself nothing is taken as the floor plan it was uploaded as."""
+    from pb_source_floor_plan_page_scope import UNPROVEN
+    report=_run_document_as_filed(pdf_path,expected_source_sha256=expected_source_sha256,progress=progress)
+    chosen=report['page_selection']
+    if _PLANS_NAMED.get() or len(chosen)!=1 or chosen[0]['classification']!=UNPROVEN: return report
+    progress('Read the only sheet as the floor plan')
+    with floor_plans_named([0]): again=_run_document_as_filed(pdf_path,expected_source_sha256=expected_source_sha256,progress=progress)
+    return again if any(p.get('status')=='CANDIDATE' for p in again['pages']) else report
+
+
+def _run_document_as_filed(pdf_path, *, expected_source_sha256=None, progress=lambda stage:None):
     """The ordered review of one document, whichever way its sheets were filed (CL04).
 
     Sheets that read sideways, upside down or slightly tilted are traced from an upright copy made in a temporary folder. The report
@@ -458,12 +482,24 @@ def storeys_of_the_set(reports,page_titles,payload):
                     return seen[lower],seen[upper],seen['frame']
                 from pb_residential_storey_footprints import level_lines, lifts_named, names_a_floor_under_level_one, numbered_treads, title_place
                 def _lifts_on(i): return lifts_named(title_doc[i])
-                by_walls=storeys_by_their_outer_walls(here,dict(zip(unproven,storey_titles)),drawn_twice=tuple(twice),lines_on=_lines_on,lifts_on=_lifts_on,
+                from pb_residential_storey_footprints import storey_span as _span, titles_read_together
+                together=dict(zip(unproven,storey_titles)); standing_here=here
+                if any(_span(t) is None for t in together.values()):
+                    lettering={int(r['page_index']):[*(title_doc[int(r['page_index'])].get_text() or '').splitlines(),*(str(w[4]) for w in r.get('ocr_words') or () if len(w)>4)] for r in here}
+                    found=titles_read_together(lettering,together)
+                    if len(found)>1 and all(_span(t) is not None for t in found.values()):
+                        together=found; standing_here=[r for r in here if int(r['page_index']) in found]
+                by_walls=storeys_by_their_outer_walls(standing_here,together,drawn_twice=tuple(twice),lines_on=_lines_on,lifts_on=_lifts_on,
                                                      title_on=lambda i:title_place(title_doc[i]),layout_known=layout_known,
                                                      level_lines_on=lambda i:level_lines(title_doc[i]),numbers_on=lambda i:numbered_treads(title_doc[i]),
                                                      level_one_is_the_ground=lambda:not names_a_floor_under_level_one([p.get_text() for p in title_doc]))
             if may_be_storeys_of_one_building(storey_titles):
-                for i in unproven: storeys[i]['may_count_twice']=True
+                from pb_residential_storey_footprints import stand_on_the_ground_alone
+                with fitz.open(stream=payload,filetype='pdf') as own_doc:
+                    alone=stand_on_the_ground_alone(here,{
+                        int(r['page_index']):'\n'.join([own_doc[int(r['page_index'])].get_text() or '',*(str(w[4]) for w in r.get('ocr_words') or () if len(w)>4)]) for r in here}) if not by_walls else set()
+                for i in unproven:
+                    if i not in alone: storeys[i]['may_count_twice']=True
             storeys.update(by_walls)
         for group in groups:                     # one plan to a home, and nothing says whether the homes stand beside or on each other
             if len(groups)>1 and len(group)==1: storeys.setdefault(group[0],{'stacking_unproven':True})
@@ -517,6 +553,11 @@ def _run_upright_geometry(pdf_path, *, expected_source_sha256=None, progress=lam
     source_scope=_classify_owned_pdf_scope(payload)
     with fitz.open(stream=payload,filetype='pdf') as doc:
         decisions=tuple(source_scope.decisions)
+        named=_PLANS_NAMED.get()
+        if named and not any(d.classification==FLOOR_PLAN for d in decisions):
+            from dataclasses import replace
+            decisions=tuple(replace(d,classification=FLOOR_PLAN,reason_code='floor_plan_named_by_the_estimator') if d.page_index in named else d for d in decisions)
+            source_scope=replace(source_scope,decisions=decisions)
         if sorted(d.page_index for d in decisions) != list(range(len(doc))):
             raise ValueError('ordered_geometry_document_page_scope_invalid')
         routes={}
@@ -721,12 +762,32 @@ def _run_upright_geometry(pdf_path, *, expected_source_sha256=None, progress=lam
             reports.append(dict(page_index=d.page_index,status='ABSTAINED',reason=reason,stage_order=list(stages.raw),
                                 quantity_authorized=False,commercial_publishable=False,
                                 pipeline_receipt=stages.receipt(accepted=False,reason=reason)))
+    from pb_residential_scale_unprinted import sheets_to_leave_out
+    unsized=sheets_to_leave_out(reports)
+    for slot,d,stages,_result,_dimensions in awaiting_evidence:
+        if d.page_index in unsized:
+            reason='outlined_vector_scale_unauthenticated'
+            reports[slot]=dict(page_index=d.page_index,status='ABSTAINED',reason=reason,stage_order=list(stages.raw),
+                               quantity_authorized=False,commercial_publishable=False,
+                               pipeline_receipt=stages.receipt(accepted=False,reason=reason))
+    awaiting_evidence=[e for e in awaiting_evidence if e[1].page_index not in unsized]
     # Evidence waits until every storey is traced: a lower roof stops where the storey above stands on it.
     storeys=storeys_of_the_set(reports,{d.page_index:getattr(d,'title',None) for d in decisions},payload)
     for r in reports:                       # where each storey stands over the lowest, for the 3D model of the whole building
         s=storeys.get(int(r['page_index'])) or {}
         if r.get('status')=='CANDIDATE' and s.get('level') is not None and s.get('shift_to_lowest_pts') is not None:
             r['storey_standing']=dict(level=int(s['level']),building=str(s.get('building') or ''),shift_to_lowest_pts=[round(float(v),3) for v in s['shift_to_lowest_pts']])
+    from pb_residential_storeys_on_one_sheet import storeys_on_this_sheet
+    with fitz.open(stream=payload,filetype='pdf') as sheet_doc:
+        for r in reports:                   # two storeys of one house beside each other on the sheet: one slab and one roof, not two
+            if r.get('status')!='CANDIDATE' or not (r.get('exterior_wall_envelope') or {}).get('other_outer_rings_pdf_pts'): continue
+            if 'level' in (storeys.get(int(r['page_index'])) or {}): continue
+            native=sheet_doc[r['page_index']].get_text('words')
+            beside=storeys_on_this_sheet(r,[*native,*(r.get('ocr_words') or ())])
+            if not beside: continue
+            r['storeys_on_this_sheet']=beside
+            if beside['shift_upper_to_lower_pts']:
+                for k in ('may_count_twice','stacking_unproven'): storeys.get(int(r['page_index']),{}).pop(k,None)
     opening_heights=None
     for slot,d,stages,result,dimension_stage in awaiting_evidence:
         try:
@@ -769,7 +830,8 @@ def _run_upright_geometry(pdf_path, *, expected_source_sha256=None, progress=lam
     out_report=dict(source_sha256=digest,pages=reports,drawing_set_registration=registration,quantity_authorized=False,commercial_publishable=False,
                     controller=CONTROLLER_VERSION,
                     page_selection=[dict(page_index=d.page_index,classification=d.classification,
-                                         selected=d.page_index in selected,source_route=routes.get(d.page_index))
+                                         selected=d.page_index in selected,source_route=routes.get(d.page_index),
+                                         **({'reason_code':d.reason_code} if getattr(d,'reason_code',None)=='floor_plan_named_by_the_estimator' else {}))
                                     for d in decisions])
     from pb_residential_storey_footprints import other_versions, sheet_title_lines, sheets_drawn_twice
     read=[r for r in reports if r.get('status')=='CANDIDATE']

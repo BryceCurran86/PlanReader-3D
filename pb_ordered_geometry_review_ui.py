@@ -56,13 +56,18 @@ _REVIEW_CACHE_REVISION = "8"    # raise it when the reading changes, so a saved 
 
 
 def registered_review_source(path, *, workspace_id, document_id, registered_sha):
+    from pb_plan_pictures import is_picture, pdf_of_picture
+
     source = Path(path) if path else None
-    if source is None or source.suffix.lower() != ".pdf" or not source.is_file():
-        raise ValueError("Registered original PDF required.")
+    if source is None or not (source.suffix.lower() == ".pdf" or is_picture(source)) or not source.is_file():
+        raise ValueError("Registered original PDF required. A photo or picture of the plan (JPG, PNG or TIFF) can be read too.")
     digest = sha256(source.read_bytes()).hexdigest()
     expected = str(registered_sha or "").strip().lower()
     if expected and expected != digest:
         raise ValueError("Original PDF changed since registration.")
+    if is_picture(source):                       # the picture itself was checked; from here on it is the sheet made from it
+        source = pdf_of_picture(source)
+        digest = sha256(source.read_bytes()).hexdigest()
     return ReviewSource(source, digest, int(workspace_id), int(document_id))
 
 
@@ -161,14 +166,27 @@ def render_usual_heights(st, key):
             st.success("Saved. Run the review, or refresh it, to use them.")
 
 
-def entered_wall_heights(session, source):
-    """The wall heights the estimator typed in for this document, by page index."""
-    return dict(session.get(f"ordered_wall_heights_{source.workspace_id}_{source.document_id}_{source.digest}") or {})
+def house_answers_kept(source):
+    """What the estimator answered about this house, where its drawings say nothing. Kept with the drawing."""
+    from pb_plan_editor_ui import corrections_folder
+    from pb_plan_questions import saved_house_answers
+
+    return saved_house_answers(corrections_folder(), source.digest)
 
 
-def entered_opening_heights(session, source):
-    """One height for each kind of opening the estimator typed in for this document."""
-    return dict(session.get(f"ordered_opening_heights_{source.workspace_id}_{source.document_id}_{source.digest}") or {})
+def entered_wall_heights(source):
+    """The wall heights given for this document, by page index."""
+    from pb_plan_questions import wall_heights_from
+    from pb_residential_heights_ceilings import ANY_PAGE
+
+    return wall_heights_from(house_answers_kept(source), ANY_PAGE)
+
+
+def entered_opening_heights(source):
+    """One height for each kind of opening given for this document."""
+    from pb_plan_questions import opening_heights_from
+
+    return opening_heights_from(house_answers_kept(source))
 
 
 def openings_without_a_height(report):
@@ -274,13 +292,15 @@ def ordered_review_report(session, source, *, launch=False, refresh=False, progr
     cache = _session_cache(session)
     from pb_residential_heights_ceilings import ANY_PAGE
     usual = usual_heights()
-    typed = {**({ANY_PAGE: usual.pop("wall")} if "wall" in usual else {}), **entered_wall_heights(session, source)}
-    typed_openings = {**usual, **entered_opening_heights(session, source)}
+    typed = {**({ANY_PAGE: usual.pop("wall")} if "wall" in usual else {}), **entered_wall_heights(source)}
+    typed_openings = {**usual, **entered_opening_heights(source)}
     from pb_plan_editor_ui import corrections_kept
     put_right = corrections_kept(source.digest)
     from pb_imperial_sheets import plans_from
+    answered = {k: v for k, v in house_answers_kept(source).items() if k in ("roof_shape", "roof_pitch_deg", "eaves_mm", "outside_walls", "plan_page") or k.startswith("mm_per_pt.")}
     key = source.cache_key("ordered-document-review" + (f"-country:{region_now().code}" if region_now().code != "AU" else "") + "".join(f"-{p}:{h:g}" for p, h in [*sorted(typed.items()), *sorted(typed_openings.items())])
-                           + (f"-plan:{sha256(json.dumps(put_right, sort_keys=True).encode()).hexdigest()[:16]}" if put_right else ""))
+                           + (f"-plan:{sha256(json.dumps(put_right, sort_keys=True).encode()).hexdigest()[:16]}" if put_right else "")
+                           + (f"-house:{json.dumps(answered, sort_keys=True)}" if answered else ""))
     if refresh:
         if not launch:
             raise ValueError("Refresh requires an explicit ordered review launch.")
@@ -298,11 +318,15 @@ def ordered_review_report(session, source, *, launch=False, refresh=False, progr
     if not launch:
         return None
     from pb_residential_heights_ceilings import opening_heights_entered, wall_heights_entered
+    from pb_geometry_fixed_wall_pipeline import floor_plans_named
+    from pb_plan_questions import house_answers, scales_from
+    from pb_residential_scale_unprinted import scales_given
     from pb_residential_plan_corrections import plan_corrections
     from pb_residential_complete_trades import wall_tile_height_entered
     from pb_residential_upper_slabs import THICKNESS_KEY, upper_slab_thickness_entered
     with (_ONE_AT_A_TIME, plans_from(region_now().code), wall_heights_entered(typed), opening_heights_entered(typed_openings), plan_corrections(put_right),
-          wall_tile_height_entered(typed_openings.get("wall_tile")), upper_slab_thickness_entered(typed_openings.get(THICKNESS_KEY))):
+          wall_tile_height_entered(typed_openings.get("wall_tile")), upper_slab_thickness_entered(typed_openings.get(THICKNESS_KEY)), house_answers(answered),
+          scales_given(scales_from(answered)), floor_plans_named([int(answered["plan_page"]) - 1] if "plan_page" in answered else ())):
         result = _validated_candidate_report(
             _with_kept_readings(run_ordered_geometry)(source.path, expected_source_sha256=source.digest, progress=progress),
             source,
@@ -383,6 +407,16 @@ def ordered_audit_picture(session, source, report, page_index, item, close_up):
         with fitz.open(stream=drawn_upright(payload, report), filetype="pdf") as doc:
             return draw_item(doc[page_index], item, close_up=close_up)
     return _session_cache(session).get_or_compute(source.cache_key("ordered-audit-item-" + what, page_index), draw)
+
+
+def _picture_under_the_house(source, report, design):
+    """The plan to lay under the 3D house. The house is published without it rather than not at all."""
+    from pb_plan_picture_for_the_editor import plan_pictures
+
+    try:
+        return plan_pictures(source.path.read_bytes(), report, design)
+    except (OSError, ValueError, KeyError, RuntimeError):
+        return None
 
 
 def _import_rates(st, company_db, saved_rb, key):
@@ -491,6 +525,15 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                 st.subheader("Footings in this set")
                 st.caption("Read from the footing schedule, notes or legend. They are not in a priced quote.")
                 st.dataframe([dict(r) for r in listed], use_container_width=True, hide_index=True)
+        from pb_plan_questions import render_questions, render_share, save_house_answers
+        render_share(st,report["pages"])
+        _said=render_questions(st,report,house_answers_kept(source),f"{workspace_id}_{document_id}")
+        if _said is not None:
+            from pb_plan_editor_ui import corrections_folder
+            save_house_answers(corrections_folder(),source.digest,_said)
+            with st.spinner("Filling in the house..."):
+                report=ordered_review_report(st.session_state,source,launch=True,progress=lambda _: None)
+            if hasattr(st,"rerun"): st.rerun()
         report=_to_check(st,report,source,f"{workspace_id}_{document_id}")
         candidates = [p["page_index"] for p in report["pages"] if p["status"] == "CANDIDATE"]
         if candidates:      # the plan to click on comes straight after what there is to check
@@ -542,38 +585,6 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
         from pb_whole_building_ui import render_whole_building
         render_whole_building(st,source,report,job=str(workspace_id),name=Path(str(path)).stem,key=f"{workspace_id}_{document_id}",
                               project_meta={"project_name":f"PR-{workspace_id}","job_no":f"PR-{workspace_id}","source_sha256":str(source.digest)})
-        _typed=entered_wall_heights(st.session_state,source)
-        _asked=sorted({*pages_without_a_wall_height(report),*_typed})
-        if _asked and hasattr(st,"number_input"):
-            st.info("No wall height is printed for "+", ".join(f"PDF page {i+1}" for i in _asked)+". Enter it in millimetres to get the wall areas, "
-                    "or leave it at 0 and the walls stay held for review.")
-            _new={i:float(st.number_input(f"Wall height, PDF page {i+1} (mm)",min_value=0.0,max_value=6000.0,value=float(_typed.get(i,0.0)),step=10.0,
-                                          key=f"ordered_wall_height_{workspace_id}_{document_id}_{i}")) for i in _asked}
-            _new={i:h for i,h in _new.items() if h>=2000.0}
-            if _new!=_typed and st.button("Use these wall heights",key=f"ordered_wall_heights_use_{workspace_id}_{document_id}"):
-                st.session_state[f"ordered_wall_heights_{source.workspace_id}_{source.document_id}_{source.digest}"]=_new
-                with st.spinner("Measuring the walls..."):
-                    report=ordered_review_report(st.session_state,source,launch=True)
-                if hasattr(st,"rerun"): st.rerun()
-        _sized=entered_opening_heights(st.session_state,source)
-        _bare=openings_without_a_height(report)
-        _standard=windows_at_the_standard_height(report)
-        if (_bare or _sized or _standard) and hasattr(st,"number_input"):
-            from pb_residential_heights_ceilings import OPENING_HEIGHT_KINDS
-            if _bare:
-                st.info("The plans give no height for "+", ".join(f"{_bare[k]} {OPENING_HEIGHT_KINDS[k]}" for k in OPENING_HEIGHT_KINDS if k in _bare)
-                        +". Enter one height for each kind to take them out of the wall areas, or leave 0 and the walls stay marked for review.")
-            if _standard:
-                st.info(f"{_standard} window{'s have' if _standard!=1 else ' has'} no height on the plans and {'are' if _standard!=1 else 'is'} taken at the standard 1,500 mm. "
-                        "Enter another height to use instead, or leave 0.")
-            _new={k:float(st.number_input(f"Height of the {OPENING_HEIGHT_KINDS[k]} with none printed (mm)",min_value=0.0,max_value=6000.0,value=float(_sized.get(k,0.0)),
-                                          step=10.0,key=f"ordered_opening_height_{workspace_id}_{document_id}_{k}")) for k in OPENING_HEIGHT_KINDS if k in _bare or k in _sized or (k=="window" and _standard)}
-            _new={k:h for k,h in _new.items() if h>=300.0}
-            if _new!=_sized and st.button("Use these heights",key=f"ordered_opening_heights_use_{workspace_id}_{document_id}"):
-                st.session_state[f"ordered_opening_heights_{source.workspace_id}_{source.document_id}_{source.digest}"]=_new
-                with st.spinner("Measuring the walls..."):
-                    report=ordered_review_report(st.session_state,source,launch=True)
-                if hasattr(st,"rerun"): st.rerun()
         _what_is_missing(st,report,source,f"{workspace_id}_{document_id}")
         for page in report["pages"]:
             st.write(f"PDF page {page['page_index']+1}: {page['status']}")
@@ -844,20 +855,26 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                                 import json as _vr_json
                                 from pb_vr_ordered_geometry_exporter import (
                                     assumed_wall_height_message,
+                                    build_multistorey_vr_design_from_ordered_geometry,
                                     build_vr_editable_design_from_ordered_geometry,
                                     build_vr_scene_manifest_from_ordered_geometry,
                                     takeoff_reference,
                                 )
+                                from pb_residential_storeys_on_one_sheet import each_storey
+                                _vr_pages = each_storey(page)          # two storeys drawn beside each other stand one on the other
                                 _vr_manifest = build_vr_scene_manifest_from_ordered_geometry(
-                                    page,
+                                    _vr_pages[0],
                                     workspace_id=f"ws-{workspace_id}",
                                     project_id=f"PR-{workspace_id}",
                                     for_editable_overlay=True,
                                 )
-                                _vr_design = build_vr_editable_design_from_ordered_geometry(page, _vr_manifest)
-                                _vr_manifest["takeoffReference"] = {"storeys": takeoff_reference([page])["storeys"][:1]}
+                                _vr_design = (build_multistorey_vr_design_from_ordered_geometry({**report, "pages": _vr_pages}, _vr_manifest) if len(_vr_pages) > 1
+                                              else build_vr_editable_design_from_ordered_geometry(page, _vr_manifest))
+                                _vr_manifest["takeoffReference"] = {"storeys": takeoff_reference(_vr_pages)["storeys"][:len(_vr_pages)]}
+                                from pb_plan_questions import share_from_the_plan
+                                _vr_manifest["readFromPlan"] = share_from_the_plan([page])
                                 from pb_plan_pages_for_the_editor import plan_pages_for_the_editor
-                                _vr_manifest["planPages"] = plan_pages_for_the_editor(report, [page], _vr_design)
+                                _vr_manifest["planPages"] = plan_pages_for_the_editor(report, _vr_pages, _vr_design)
                                 _vr_sum = _vr_design.get("orderedGeometrySummary") or {}
                                 _vr_ready = bool(_vr_design["geometry"]["walls"])
                                 if not _vr_ready:
@@ -901,6 +918,7 @@ def render_ordered_geometry_review(st, *, path, workspace_id, document_id, regis
                                         design_draft=_vr_design,
                                         base_live_costing=live_cost,
                                         organization_id=_company_id,
+                                        plan_picture=_picture_under_the_house(source, report, _vr_design),
                                     )
                                     st.success(
                                         f"Published to live VR server! Desktop: {_pub['desktop_url']} | "

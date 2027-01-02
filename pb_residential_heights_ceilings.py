@@ -373,7 +373,9 @@ def read_named_level_heights(page: Any) -> list[dict[str, Any]]:
                 beside = {v for sx, sy, v in sizes if abs(sx - fx) <= 120.0 and abs((fy + ty) / 2 - sy) <= 0.15 * (fy - ty)}
                 if top is not None and level is not None:
                     height = top - level
-                    if 2100 <= height <= 4500 and (int(round(height)) in beside or fits(height, fy - ty, 0.03)):
+                    # the very same height drawn between them, however far across the drawing its dimension line stands
+                    across = any(abs(v - height) <= 1.0 and abs((fy + ty) / 2 - sy) <= 0.15 * (fy - ty) for _sx, sy, v in sizes)
+                    if 2100 <= height <= 4500 and (int(round(height)) in beside or across or fits(height, fy - ty, 0.03)):
                         found.append({"value_mm": int(round(height)), "kind": kind, "storey": storey, "level": str(level)})
                         break
                 elif top is None and level is None:
@@ -802,6 +804,34 @@ def ocr_labelled_ceiling_heights(tokens: Sequence[tuple[str, tuple[float, float,
         if nearest is not None and nearest[0] <= 1.5 * h and _OCR_CEILING_LABEL_RE.search(nearest[1]):
             found.append(val)
     return found
+
+
+_HEIGHT_SHEET_RE = re.compile(r"\b(?:ELEVATION|SECTION)S?\b", re.IGNORECASE)
+_UPPER_STOREY_RE = re.compile(r"\b(?:FIRST|SECOND|UPPER) (?:FLOOR|LEVEL|STOREY)\b|\bLEVEL [1-9]\b|\b[UF]F[FC]L\b", re.IGNORECASE)
+MOST_HEIGHT_SHEETS = 3
+
+
+def ceiling_height_lettered_as_lines(pdf_path: str | Path, ocr_engine: Any) -> tuple[Optional[float], tuple[int, ...]]:
+    """(height, sheets) where the elevations and sections letter "CEILING HEIGHT 2700" in drawn lines, which no text search sees.
+
+    A last look, for a set that prints no height as text. At least two readings, all the same, on sheets that name no upper storey.
+    """
+    if ocr_engine is None:
+        return None, ()
+    found: list[int] = []
+    pages: list[int] = []
+    with fitz.open(pdf_path) as doc:
+        sheets = [i for i in range(len(doc)) if _HEIGHT_SHEET_RE.search(page_text(doc[i], "text") or "")]
+        if not sheets or len(sheets) > MOST_HEIGHT_SHEETS:
+            return None, ()
+        for i in sheets:
+            tokens = _cached_ocr_page_tokens(Path(pdf_path), doc[i], ocr_engine)
+            if _UPPER_STOREY_RE.search((page_text(doc[i], "text") or "") + "\n" + "\n".join(t for t, _b, _r in tokens)):
+                return None, ()
+            if got := ocr_labelled_ceiling_heights(tokens):
+                found += got
+                pages.append(i)
+    return (float(found[0]), tuple(pages)) if len(found) >= 2 and len(set(found)) == 1 else (None, ())
 
 
 def ocr_labelled_opening_head_and_sill_heights(

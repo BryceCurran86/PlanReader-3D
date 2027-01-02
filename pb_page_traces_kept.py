@@ -48,11 +48,12 @@ def tracing(original_digest: str):
 def key_for(doc: Any, page_index: int, route: str) -> Optional[str]:
     if not _ON.get() or _ORIGINAL.get() is None:
         return None
+    from pb_residential_scale_unprinted import scale_given
     from pb_residential_scan_redraw import read_from_a_scan
     from pb_shared_native_vector_inventory import picture_info, shared_native_drawings, shared_native_words
 
     page = doc[page_index]
-    said = sha256(repr((_ORIGINAL.get(), page_index, len(doc), route, page.rotation, tuple(page.rect), read_from_a_scan(page_index))).encode())
+    said = sha256(repr((_ORIGINAL.get(), page_index, len(doc), route, page.rotation, tuple(page.rect), read_from_a_scan(page_index), *([told] if (told := scale_given(page_index)) else []))).encode())
     said.update(repr(shared_native_drawings(page)).encode())
     said.update(repr(shared_native_words(page)).encode())
     said.update(repr([(i["bbox"], i.get("digest")) for i in picture_info(page)]).encode())

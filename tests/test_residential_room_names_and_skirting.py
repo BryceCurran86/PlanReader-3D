@@ -25,7 +25,7 @@ def _room(name, x=0.0):
 
 
 def test_a_name_nobody_knows_is_reported_and_a_lift_or_void_is_not():
-    assert names_the_lists_do_not_know([_room("MUD ROOM"), _room("BED 1"), _room("LIFT"), _room("VOID")]) == ["MUD ROOM"]
+    assert names_the_lists_do_not_know([_room("SNUGGERY"), _room("BED 1"), _room("LIFT"), _room("VOID")]) == ["SNUGGERY"]
 
 
 def test_a_void_with_doors_into_it_holds_a_hall():
@@ -54,3 +54,8 @@ def test_a_wet_room_read_with_a_dry_one_is_found():
     from pb_residential_room_geometry import wet_rooms_read_with_a_dry_one
     names = ["M.BED / ENS", "LIVING / KIT / LDRY", "BATH / WC", "BED 1", "DINING / LIVING", "LDRY CPD"]
     assert wet_rooms_read_with_a_dry_one([{"display_name": n} for n in names]) == ["M.BED / ENS", "LIVING / KIT / LDRY"]
+
+
+def test_a_laundry_chute_is_no_laundry():
+    from pb_residential_ingestion_suite import _OUTLINED_ROOM_RE as names
+    assert not names.search("-LAUNDRY CHUTE") and names.findall("LAUNDRY / CHUTE ROOM") == ["LAUNDRY"] and names.search("LAUND")
