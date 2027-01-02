@@ -1422,6 +1422,33 @@ def _rooms_by_their_pans(rooms, shapes, plan: _Plan, mm: float):
     return [(BY_ITS_PAN if f"BATHROOM {k} ?" in with_pan and k in bare else n, p) for k, (n, p) in enumerate(rooms)]
 
 
+BASIN_TO_PAN_MM = 2600.0
+LAUNDRY_M2 = 8.0
+
+
+def _bowls_by_their_company(shapes, plan: _Plan, pans, mm: float):
+    """What a bowl is where the plan names no bathroom, laundry or kitchen: a basin with a toilet near it and no wall between,
+    a laundry tub in a small room of its own without a toilet, or the toilet's own pan."""
+    held: list[Any] = []
+
+    def company(room: str, x: float, y: float) -> str:
+        if re.search(r"KIT|KTCH|PANTRY|SCULLERY|BUTLER|\bBAR\b", room, re.IGNORECASE):
+            return ""
+        if not held:
+            named, plan.rooms = plan.rooms, [("BATHROOM ?", p) for _n, p in plan.rooms]
+            try:
+                held.append([t["c"] for t in _pans_with_cisterns(shapes, plan, mm)] + list(pans))
+            finally:
+                plan.rooms = named
+        near = [math.dist(c, (x, y)) * mm for c in held[0] if math.dist(c, (x, y)) * mm <= BASIN_TO_PAN_MM and not plan.walls.intersects(LineString([c, (x, y)]))]
+        if near:
+            return "pan" if min(near) <= 380.0 else "basin"
+        own = min((p.area for _n, p in plan.rooms if p.buffer(300.0 / mm).contains(Point(x, y))), default=None)
+        return "tub" if UNNAMED_RE.search(room) and own and own * (mm / 1000.0) ** 2 <= LAUNDRY_M2 else ""
+
+    return company
+
+
 def _pan_of(at, room, pans, plan: _Plan, mm: float, near: float) -> dict[str, Any] | None:
     """The pan outline at a counted toilet, or anywhere in its room, that has its cistern's gap to a wall behind it and clear floor before it."""
     best = None
@@ -1619,6 +1646,7 @@ def drawn_fixtures(drawings: Sequence[Mapping[str, Any]], regions: Sequence[Mapp
             if tops and KITCHEN_RE.search(plan.room_at(x, y)):
                 fittings.append(("top", max(tops, key=lambda b: (b[2] - b[0]) * (b[3] - b[1]))))
     benches: list[dict[str, Any]] = []
+    what_bowl = _bowls_by_their_company(shapes, plan, pans, mm)
     # no benchtop runs over a fridge, a full-height pantry or an oven tower
     plan.taken = [*taken, *(box(*t["b"]) for t in toilets), *(box(*m["b"]) for m in marked if m["kind"] in TALL)]
     for what, b in fittings:
@@ -1634,6 +1662,13 @@ def drawn_fixtures(drawings: Sequence[Mapping[str, Any]], regions: Sequence[Mapp
             bench = plan.bench_round(b, standing=False)
             room = (bench or {}).get("room") or room
         wet, laundry = bool(WET_RE.search(room)), bool(LAUNDRY_RE.search(room))
+        if what == "bowl" and not wet and not laundry and b not in drainers:
+            it_is = what_bowl(room, x, y)
+            if it_is == "pan":
+                continue
+            wet, laundry = it_is == "basin", it_is == "tub" and not any(k == "cooktop" for k, _c in fittings)
+            if (wet or laundry) and bench and not bench["back"]:
+                bench = plan.bench_round(b, standing=False)
         if what == "bowl" and max(b[2] - b[0], b[3] - b[1]) * mm < 300.0:
             continue                                               # a shower's rose or a floor waste in its box
         if what == "bowl" and b not in drainers and room and not (wet or laundry or KITCHEN_RE.search(room)):

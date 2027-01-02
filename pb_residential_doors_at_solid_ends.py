@@ -70,6 +70,7 @@ def _gap_shut_by(arc: Any, shut: Sequence[float], solid: Any, mm: float) -> dict
     return {"lo": median(q[1] for q in run), "hi": median(q[2] for q in run), "near": run[0][0] - STEP_MM / 2, "far": run[-1][0] + STEP_MM / 2}
 
 
+PALEST_WALL = 0.80                # a light grey wall; floors and tiles are paler, and the gap test sees to the rest
 NEARLY_SQUARE_DEG = 5.0
 
 
@@ -87,7 +88,7 @@ def doors_at_solid_ends(drawings: Sequence[Mapping[str, Any]], arcs: Sequence[An
     from pb_residential_wall_segments import _solid_shapes
 
     arcs = [a for a in arcs if LEAF_MM[0] <= a.radius_pt * mm_per_pt <= LEAF_MM[1]]
-    shapes = _solid_shapes(drawings, mm_per_pt) if arcs else []
+    shapes = _solid_shapes(drawings, mm_per_pt, PALEST_WALL) if arcs else []
     if not shapes:
         return []
     tree, out = STRtree(shapes), []

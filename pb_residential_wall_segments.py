@@ -48,12 +48,12 @@ def _joined(spans: Sequence[tuple[float, float]], gap: float) -> list[tuple[floa
     return out
 
 
-def _solid_shapes(drawings: Sequence[Mapping[str, Any]], mm_per_pt: float) -> list[Polygon]:
+def _solid_shapes(drawings: Sequence[Mapping[str, Any]], mm_per_pt: float, palest: float = 0.75) -> list[Polygon]:
     """Shapes filled in a grey or black, at least as thick as a stud."""
     out = []
     for d in drawings:
         fill, r = d.get("fill"), d.get("rect")
-        if not fill or r is None or max(fill) > 0.75 or max(fill) - min(fill) > 0.06 or min(r[2] - r[0], r[3] - r[1]) * mm_per_pt < 40.0:
+        if not fill or r is None or max(fill) > palest or max(fill) - min(fill) > 0.06 or min(r[2] - r[0], r[3] - r[1]) * mm_per_pt < 40.0:
             continue
         rings: list[list[tuple[float, float]]] = [[]]
         for it in d.get("items") or ():
