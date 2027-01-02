@@ -2445,6 +2445,9 @@ def trace_outlined_vector_floor_plan(
                                                  _solid_wall_fill_polygons(drw, mm_per_pt, drw_w, drw_h, max_lum=wall_tone), mm_per_pt=mm_per_pt)
             return outline_without_decks(traced, rooms, mm_per_pt=mm_per_pt) if traced.get("status") == "CANDIDATE" else traced
 
+        from pb_residential_room_cells import bedrooms_parted
+        regions = bedrooms_parted(regions, drw, drawn_openings.get("openings") or (), names_printed, _OUTLINED_ROOM_RE, mm_per_pt=mm_per_pt,
+                                  wall_stroke_pt=float(sheet_stroke_pt or 0.7), region_of_interest=(bx0, by0, bx1, by1), finishes=printed_finishes(native_words, _FLOOR_FINISH_HINT_RE))
         exterior_wall_envelope = _outer_wall_of(regions)
         # CL25: a room whose wall has a gap nothing explains, or a skew wall, is closed by carrying its wall lines on.
         gap_rooms = rooms_behind_wall_gaps(

@@ -865,7 +865,7 @@ def standing_clear_of_the_house(room, outer_wall, *, mm_per_pt: float) -> bool:
 
 
 def rooms_behind_wall_gaps(regions, drawings, openings, names, pattern, *, mm_per_pt: float, wall_stroke_pt: float, region_of_interest=None,
-                           outer_wall=None, finishes=()) -> list[dict[str, Any]]:
+                           outer_wall=None, finishes=(), wanted=None) -> list[dict[str, Any]]:
     """Rooms whose name is printed but whose walls did not close: the wall lines are carried across the gap, and skew walls are taken in.
 
     Only floor no other room has, and only where one of the names left over is printed, becomes a room.
@@ -881,7 +881,8 @@ def rooms_behind_wall_gaps(regions, drawings, openings, names, pattern, *, mm_pe
     half, m2 = MIN_ROOM_WIDTH_MM / 2.0 / mm_per_pt, (mm_per_pt / 1000.0) ** 2
     out: list[dict[str, Any]] = []
     for corners in (False, True):
-        missing = set(room_names_without_a_room([*regions, *out], names, pattern, mm_per_pt=mm_per_pt, outer_wall=outer_wall, past_the_wall=False))
+        missing = set(room_names_without_a_room([*regions, *out], names, pattern, mm_per_pt=mm_per_pt, outer_wall=outer_wall, past_the_wall=False)) if wanted is None else {
+            t for t in wanted if not any(t in o["labels"] for o in out)}
         if not missing or not 4 <= len(plain) + len(angled) <= MAX_GAP_LINES:
             break
         lines = (_corners_closed(plain, GAP_REACH_MM, mm_per_pt) if corners else _gaps_closed(plain, GAP_REACH_MM, mm_per_pt)) + angled
@@ -898,6 +899,50 @@ def rooms_behind_wall_gaps(regions, drawings, openings, names, pattern, *, mm_pe
                         "area_m2": round(c.area * m2, 3), "polygon_pdf_pts": [[round(x, 3), round(y, 3)] for x, y in c.exterior.coords[:-1]],
                         "interior_hole_rings_pdf_pts": [], "holes_pdf_pts": [], "finish_hints": list(dict.fromkeys(near)),
                         "room_basis": "wall_lines_carried_across_an_unread_gap"})
+    return out
+
+
+_PRIVATE_ROOM_RE = re.compile(r"\b(?:BED(?:ROOM)?|STUDY)\b", re.IGNORECASE)
+PRIVATE_ROOMS_APART_MM = 2000.0
+INSIDE_A_WALL_MM = 180.0
+
+
+def bedrooms_parted(regions, drawings, openings, names, pattern, *, mm_per_pt: float, wall_stroke_pt: float, region_of_interest=None, finishes=()) -> list[dict[str, Any]]:
+    """A space that closed round two or more bedrooms and the hall between them is parted along the lines of its own walls.
+
+    Nothing is added or lost: each room is a part of that space, and what is left of it is the hall. Every bedroom must be found, or it stays whole."""
+    from shapely.geometry import Point, Polygon
+    from shapely.ops import unary_union
+
+    m2, out = (mm_per_pt / 1000.0) ** 2, []
+    for r in regions:
+        ring = r.get("polygon_pdf_pts") or ()
+        whole = Polygon(ring, r.get("interior_hole_rings_pdf_pts") or ()).buffer(0) if len(ring) >= 3 else Polygon()
+        inside = [(t, x, y) for t, x, y in names if _PRIVATE_ROOM_RE.search(t) and whole.contains(Point(x, y))]
+        private = [n for k, n in enumerate(inside) if all(math.dist(n[1:3], o[1:3]) * mm_per_pt >= PRIVATE_ROOMS_APART_MM for o in inside[:k])]
+        if r.get("role") != "named_region" or len(private) < 2 or len({n[0] for n in private}) < len(private):
+            out.append(r)
+            continue
+        others = [o for o in regions if o is not r]
+        parts = [q for q in rooms_behind_wall_gaps(others, drawings, openings, private, pattern, mm_per_pt=mm_per_pt, wall_stroke_pt=wall_stroke_pt, region_of_interest=region_of_interest, finishes=finishes,
+                                                   wanted=[n[0] for n in private])
+                 if len(q["labels"]) == 1]
+        shapes = [Polygon(q["polygon_pdf_pts"]).buffer(0).intersection(whole) for q in parts]
+        rest = whole.difference(unary_union(shapes).buffer(1.0 / mm_per_pt, join_style=2)) if shapes else whole
+        slim = INSIDE_A_WALL_MM / 2.0 / mm_per_pt                    # the space ran on into the walls beside it: no floor is that narrow
+        rest = rest.buffer(-slim, join_style=2).buffer(slim, join_style=2).intersection(rest)
+        rest = max(getattr(rest, "geoms", [rest]), key=lambda g: g.area)
+        if ({q["labels"][0] for q in parts} != {n[0] for n in private} or rest.area * m2 < MIN_ROOM_M2
+                or any(s.geom_type != "Polygon" or s.area < 0.97 * Polygon(q["polygon_pdf_pts"]).area for s, q in zip(shapes, parts))):
+            out.append(r)
+            continue
+        left = [t for t in dict.fromkeys(t for t, x, y in names if rest.contains(Point(x, y))) if t in (r.get("labels") or ())]
+        named = {k: v for k, v in r.items() if k not in ("labels", "display_name", "role", "area_m2", "polygon_pdf_pts", "interior_hole_rings_pdf_pts", "holes_pdf_pts", "room_basis", "region_id", "finish_hints")}
+        rings = [[[round(x, 3), round(y, 3)] for x, y in h.coords[:-1]] for h in rest.interiors]
+        out.append({**named, "region_id": r["region_id"], "labels": left, "display_name": " / ".join(left[:4]) or "HALL (no name on plan)", "role": "named_region",
+                    "area_m2": round(rest.area * m2, 3), "polygon_pdf_pts": [[round(x, 3), round(y, 3)] for x, y in rest.exterior.coords[:-1]],
+                    "interior_hole_rings_pdf_pts": rings, "holes_pdf_pts": rings, "finish_hints": [], "room_basis": "what_its_bedrooms_left"})
+        out += [dict(q, region_id=f"{r['region_id']}-part-{k}", room_basis="parted_along_its_own_wall_lines") for k, q in enumerate(parts, 1)]
     return out
 
 

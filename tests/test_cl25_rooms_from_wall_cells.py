@@ -184,3 +184,22 @@ def test_a_hall_is_kept_when_a_wider_reading_lies_over_it():
 
     hall, over = shape(0, 0, 100, 20), shape(0, 0, 100, 80)
     assert len(_without_outlines_on_the_floor([hall, over], lambda s: [])) == 2
+
+
+def test_a_space_that_closed_round_two_bedrooms_and_their_hall_is_parted_along_its_own_walls():
+    from pb_residential_room_cells import bedrooms_parted
+
+    # 7 m wide: a 1.5 m hall across the top, two bedrooms under it, each open to the hall by a gap nobody read as a door
+    k = lambda v: v / MM
+    lines = [((0, 0), (7000, 0)), ((7000, 0), (7000, 5000)), ((7000, 5000), (0, 5000)), ((0, 5000), (0, 0)),
+             ((0, 1500), (2400, 1500)), ((3200, 1500), (3800, 1500)), ((4600, 1500), (7000, 1500)), ((3500, 1500), (3500, 5000))]
+    drawn = [seg(tuple(map(k, a)), tuple(map(k, b))) for a, b in lines]
+    names = [("BED 1", k(1700), k(3200)), ("BED 2", k(5300), k(3200))]
+    whole = {"region_id": "r1", "labels": ["BED 1", "BED 2"], "display_name": "BED 1 / BED 2", "role": "named_region", "area_m2": 35.0,
+             "polygon_pdf_pts": [[0, 0], [k(7000), 0], [k(7000), k(5000)], [0, k(5000)]]}
+    living = region(k(7100), k(11000), "LIVING", "r2")
+    part = lambda names: bedrooms_parted([whole, living], drawn, [], names, _OUTLINED_ROOM_RE, mm_per_pt=MM, wall_stroke_pt=0.4)
+    got = {r["display_name"]: r["area_m2"] for r in part(names) if r is not living}
+    assert set(got) == {"BED 1", "BED 2", "HALL (no name on plan)"}
+    assert abs(got["BED 1"] - 12.25) < 0.2 and abs(got["HALL (no name on plan)"] - 10.5) < 0.3 and abs(sum(got.values()) - 35.0) < 0.3
+    assert part(names[:1]) == [whole, living], "one bedroom open to its hall is left as it was read"
