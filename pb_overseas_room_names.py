@@ -6,7 +6,7 @@ a plan from elsewhere, and ``on_the_plan`` gives the customer their own word bac
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from typing import Optional
 
 _NORTH_AMERICA = (
@@ -18,7 +18,7 @@ _NORTH_AMERICA = (
     (r"(?:SCREENED|COVERED|FRONT|REAR|BACK|SIDE)\s+PORCH", "PORCH"), (r"(?:COVERED\s+)?VERANDA", "VERANDAH"), (r"OPEN\s+TO\s+BELOW", "VOID"),
     (r"BRIDGE|CATWALK", "HALL"), (r"HIS|HERS", "WIR"), (r"ELEV\.|ELEVATOR", "LIFT"), (r"LOFT", "RETREAT"), (r"LANAI", "ALFRESCO"), (r"STOOP", "PORCH"), (r"MUD\s*(?:ROOM|RM\.?)", "MUD ROOM"),
 )
-_EVERYWHERE = ((r"EN[ -]SUITE(?:\s*(?:BATH|SHOWER)?\s*ROOM)?", "ENSUITE"), (r"HALLWAY", "HALL"), (r"CUP'?B?'?D", "CUPBOARD"))
+_EVERYWHERE = ((r"EN[ -]SUITE(?:\s*(?:BATH|SHOWER)?\s*ROOM)?", "ENSUITE"), (r"HALLWAY", "HALL"), (r"CUP'?B?'?D", "CUPBOARD"), (r"SCULLERY", "PANTRY"))
 _UNITED_KINGDOM = (
     (r"BATHROM", "BATHROOM"),
     (r"(?:AIRING|STORE|BOILER)\s+CUPBOARD|A/?C\s+CUPBOARD", "CUPBOARD"), (r"(?:BUILT[ -]IN\s+)?WARDROBES?", "ROBE"), (r"DRESSING(?:\s*(?:ROOM|AREA))?", "WIR"),
@@ -49,6 +49,21 @@ def known_name(label: str, country: Optional[str]) -> Optional[str]:
     return None
 
 
+def kind_of_room(label: str) -> str:
+    said = _NEW_OR_EXISTING_RE.sub("", " ".join(label.split())).upper().strip(" .:")
+    return _NUMBER_AFTER_RE.sub("", said)
+
+
+def meaning_one_thing(said_for: Iterable[tuple[str, str]], printed: Iterable[str]) -> set[str]:
+    """The kinds of room that can be given the plan's own word back. Where a set prints HALL and LANDING, both are read as a hall: calling
+    every hall a landing would be wrong, so neither is renamed. ``said_for`` is (the reading's name, the plan's), ``printed`` every label."""
+    words: dict[str, set[str]] = {}
+    for known, said in said_for:
+        words.setdefault(kind_of_room(known), set()).add(kind_of_room(said))
+    as_printed = {kind_of_room(label) for label in printed}
+    return {kind for kind, said in words.items() if len(said) == 1 and kind not in as_printed}
+
+
 def on_the_plan(text: str, names: Mapping[str, str]) -> str:
     """``text`` with each room called what its plan calls it. ``names`` is the reading's name to the plan's."""
     for known in sorted(names, key=len, reverse=True):
@@ -56,4 +71,4 @@ def on_the_plan(text: str, names: Mapping[str, str]) -> str:
     return text
 
 
-__all__ = ["known_name", "on_the_plan"]
+__all__ = ["kind_of_room", "known_name", "meaning_one_thing", "on_the_plan"]

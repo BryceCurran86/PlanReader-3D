@@ -269,10 +269,11 @@ def sheets_in_millimetres(payload: bytes, country: Optional[str] = None) -> tupl
     import fitz
 
     from pb_overseas_drawn_titles import floor_plan_by_its_drawn_title
-    from pb_overseas_room_names import known_name
+    from pb_overseas_room_names import kind_of_room, known_name, meaning_one_thing
     from pb_plan_drawn_twice_on_a_sheet import sizes_onto_the_named_plan
 
     changed: dict[int, dict[str, int]] = {}
+    told: list[tuple[str, str]] = []
     with fitz.open(stream=payload, filetype="pdf") as doc:
         sheets = {page.number: _lines(page) for page in doc}
         in_feet = {n for n, lines in sheets.items() if drawn_in_feet(line["text"] for line in lines)}
@@ -292,11 +293,18 @@ def sheets_in_millimetres(payload: bytes, country: Optional[str] = None) -> tupl
             _rewrite(page, lines, again)
             changed[page.number] = {"sizes_written_in_mm": len(again) - len(names)}
             if names:
+                told += [(names[id(line)], line["text"]) for line in lines if id(line) in names]
                 changed[page.number]["room_names"] = {names[id(line)]: " ".join(line["text"].split()).upper() for line, _new in again if id(line) in names}
             if page.number in in_feet and sizes_onto_the_named_plan(page, _lines(page), _is_a_room, _write):
                 changed[page.number]["plan_drawn_twice"] = True
             elif page.number in in_feet and floor_plan_by_its_drawn_title(page, _lines(page), _is_a_room, _rewrite):
                 changed[page.number]["titles_drawn_as_lines"] = True
+        own_word = meaning_one_thing(told, (line["text"] for lines in sheets.values() for line in lines)) if told else set()
+        for c in changed.values():
+            if "room_names" in c and not (kept := {known: said for known, said in c["room_names"].items() if kind_of_room(known) in own_word}):
+                del c["room_names"]
+            elif "room_names" in c:
+                c["room_names"] = kept
         return (doc.tobytes(garbage=3, deflate=True), changed) if changed else (payload, changed)
 
 

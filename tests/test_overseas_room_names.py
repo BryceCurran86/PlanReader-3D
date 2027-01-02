@@ -76,3 +76,24 @@ def test_a_playroom_is_a_room():
     from pb_overseas_room_names import known_name
 
     assert [known_name("PLAYROOM", c) for c in ("GB", "US", "CA", "NZ")] == ["RUMPUS"] * 4 and known_name("PLAYROOM", "AU") is None
+
+
+@pytest.mark.parametrize("country", ["US", "CA", "GB", "NZ"])
+def test_a_scullery_is_read_as_a_pantry(country):
+    assert known_name("Scullery", country) == "PANTRY" and known_name("SCULLERY", "AU") is None
+
+
+def _names_given_back(country, *sheets):
+    doc = fitz.open()
+    for words in sheets:
+        doc.insert_pdf(fitz.open(stream=_sheet(*words), filetype="pdf"))
+    return {k: v for c in sheets_in_millimetres(doc.tobytes(), country)[1].values() for k, v in c.get("room_names", {}).items()}
+
+
+def test_a_word_is_given_back_only_where_it_can_mean_one_thing():
+    assert _names_given_back("GB", ["UTILITY", "LANDING"]) == {"LAUNDRY": "UTILITY", "HALL": "LANDING"}
+    assert _names_given_back("GB", ["UTILITY", "LANDING", "HALL"]) == {"LAUNDRY": "UTILITY"}                # the hall is not a landing
+    assert _names_given_back("GB", ["HALL"], ["LANDING"]) == {}                                              # nor on another sheet of the set
+    assert _names_given_back("US", ["PANTRY", "SCULLERY"]) == {}
+    assert _names_given_back("US", ["GREAT ROOM", "FAMILY ROOM"]) == {}
+    assert _names_given_back("US", ["CLOSET", "CLOSET 2", "(N) CLOSET"]).keys() == {"ROBE", "ROBE 2"}
