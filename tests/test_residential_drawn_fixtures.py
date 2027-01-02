@@ -267,3 +267,15 @@ def test_a_marked_tray_in_an_alcove_read_with_the_room_behind_it_is_the_bathroom
     got = _shower(*tray, ring(450, 450, 40), rooms=rooms)
     assert [f["room_name"] for f in got] == ["ENSUITE"]
     assert not _shower(*tray, rooms=rooms), "a cross in a box alone may be a void or a skylight"
+
+
+def test_a_basin_by_a_toilet_in_a_room_with_no_name_is_a_vanity_and_a_tub_in_a_small_one_is_the_laundrys():
+    bench = [rect(1000, 0, 2400, 550), rounded(1500, 80, 1900, 430), ring(1700, 250, 25)]
+    pan = [rect(300, 0, 700, 180), line((330, 190), (670, 190), (680, 450), (620, 600), (500, 660), (380, 600), (320, 450), (330, 190))]
+    bare = "ROOM (no name on plan)"
+    kinds = lambda drawn, name, size: {f["kind"] for f in read(drawn, [room(name, 0, 0, *size)], size)}
+    beside = kinds([*bench, *pan], bare, (6000, 5000))
+    assert "vanity" in beside and "kitchen_sink" not in beside
+    assert "laundry_cabinet" in kinds(bench, bare, (2600, 2600)), "a small room of its own"
+    assert "kitchen_bench" in kinds(bench, bare, (6000, 5000)), "an open room with no toilet keeps its kitchen sink"
+    assert "kitchen_bench" in kinds([*bench, *pan], "KITCHEN", (6000, 5000)), "the plan's own name stands"
