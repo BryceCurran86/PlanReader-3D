@@ -20,6 +20,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from pb_data_dir import planreader_data_dir
+from pb_region import company_region, current
 from planreader_commercial.billing import PLAN_TIERS, TRIAL_PLANS_PER_MONTH, next_plan
 
 _PLAN_FILES = (".pdf", ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff")
@@ -71,7 +72,7 @@ def company_jobs(bridge: Any, company: int | None, jobs: list[dict[str, Any]]) -
 
 def _move_up(plan: dict[str, Any]) -> str:
     after = next_plan(plan["tier"]["code"])
-    return f" Move up to {after['name']} (${after['monthly_aud']:,.0f}/month + GST) in JobHub." if after else ""
+    return f" Move up to {after['name']} ({'' if current().code == 'AU' else 'A'}${after['monthly_aud']:,.0f}/month{' + GST' if current().code == 'AU' else ''}) in JobHub." if after else ""
 
 
 def count_plan(bridge: Any, plan: dict[str, Any] | None, workspace_id: int, file_names: list[str]) -> str:
@@ -124,6 +125,7 @@ def signed_in_plan(st: Any, bridge: Any, user: dict[str, Any] | None) -> dict[st
     if st.session_state.get("company_id") != company:
         st.session_state.pop("workspace_id", None)
     st.session_state["company_id"], st.session_state["company_plan"] = company, plan
+    st.session_state["company_region"] = company_region(bridge, company)
     st.session_state["company_plan_seen"] = (who, time.monotonic())
     return plan
 

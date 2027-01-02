@@ -1,3 +1,4 @@
+import {localFraming} from "./localFraming.ts";
 import {floorFinishTotals} from "./floorFinishRegions.ts";
 import {getCatalogueItem} from "./itemCatalogue.ts";
 import type {DesignStorey} from "./designStoreys.ts";
@@ -69,7 +70,7 @@ export const assemblyFields:readonly [keyof AssemblyProfile,string,number][]=[
 export const nullableAssemblyFields=new Set<keyof AssemblyProfile>(["floorM2","roofPlanM2","electricalPoints","plumbingPoints"]);
 export type AssemblyStudyConfig={enabled:boolean;followShell?:boolean;inputs:Record<string,string>;rates:AssemblyRates;mode:"margin"|"markup";margin:string;gst:string;baseline:StudyGeometry|null};
 export function newAssemblyStudy():AssemblyStudyConfig{
- return {enabled:false,followShell:true,inputs:Object.fromEntries(assemblyFields.map(([key])=>[key,STUDY_PROFILE[key]===null?"":String(STUDY_PROFILE[key])])),rates:{},mode:"margin",margin:"0",gst:"10",baseline:null};
+ return {enabled:false,followShell:true,inputs:Object.fromEntries(assemblyFields.map(([key])=>[key,key==="spacingMm"?String(Math.round(localFraming().stud*1000)):STUDY_PROFILE[key]===null?"":String(STUDY_PROFILE[key])])),rates:{},mode:"margin",margin:"0",gst:"10",baseline:null};
 }
 type Cost=ReturnType<typeof draftAssemblyCost>;
 export type StudyEvaluation={result:Cost|null;prior:Cost|null;error:string;baselineError:string};

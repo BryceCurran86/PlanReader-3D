@@ -3,6 +3,7 @@
  * AS/NZS 2589 installation requirements depend on the selected lining system.
  * Defaults below are editable illustrative geometry, never certified minimums.
  */
+import {localFraming} from "./localFraming.ts";
 export type Rect = { x0:number; x1:number; y0:number; y1:number };
 export type FrameRole = "bottom-plate"|"top-plate"|"stud"|"king"|"trimmer"|"lintel"|"sill"|"cripple"|"nogging"|"end-backing";
 export type FrameMember = Rect & { role:FrameRole };
@@ -29,7 +30,7 @@ function subtract(r:Rect,h:Rect):Rect[]{
 }
 function clip(r:Rect,holes:readonly Rect[]):Rect[]{return holes.reduce<Rect[]>((pieces,h)=>pieces.flatMap(p=>subtract(p,h)),[r]);}
 function unique(values:number[]){return [...new Set(values.map(v=>Math.round(v*1e7)/1e7))].sort((a,b)=>a-b);}
-export function nominalFrameLayout(width:number,height:number,holes:readonly Rect[],p:FramePreset=NOMINAL_TIMBER):FrameMember[]{
+export function nominalFrameLayout(width:number,height:number,holes:readonly Rect[],p:FramePreset={...NOMINAL_TIMBER,studSpacing:localFraming().stud,noggingSpacing:localFraming().nogging}):FrameMember[]{
  verify(width,height,holes);
  const t=p.memberWidth,space=p.studSpacing;
  if(![t,space,p.noggingSpacing,p.lintelDepth].every(Number.isFinite)||t<.025||t>.1||space<t*2||space>1||p.noggingSpacing<.25||p.noggingSpacing>2||p.lintelDepth<t||p.lintelDepth>.6||![1,2].includes(p.topPlates)||height<=t*(p.topPlates+1)||width<=t)throw Error("Invalid nominal frame preset");

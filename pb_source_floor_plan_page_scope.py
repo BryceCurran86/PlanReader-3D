@@ -37,6 +37,7 @@ import re
 from typing import Any, Iterable, Optional, Sequence
 
 import pb_page_title_authority as title_authority
+from pb_imperial_sheets import ScalePattern
 from pb_drawing_evidence_binding import DrawingViewClassifier, DrawingViewType
 from pb_page_registration_v1225 import weighted_page_type
 from pb_viewport_segmentation import ViewportSegmentationStatus, segment_page_viewports
@@ -920,7 +921,7 @@ _MIN_PLAN_LINEWORK = 200
 
 # A plan titled by its storey alone ("GROUND FLOOR") is told from a note or a level mark by the scale printed under it.
 _STOREY_ALONE_RE = re.compile(r"(?:(?:PROPOSED|NEW|EXISTING) )?(?:" + "|".join(sorted(_STOREY_WORDS)) + r"|LEVEL \d{1,2}) ?(?:FLOOR|LEVEL)?")
-_DRAWING_SCALE_RE = re.compile(r"(?:SCALE)?[\s:@]*1\s*:\s*(?:50|75|100|125|150|200)\b.*", re.IGNORECASE)
+_DRAWING_SCALE_RE = ScalePattern(r"(?:SCALE)?[\s:@]*1\s*:\s*", "50|75|100|125|150|200", r"\b.*", re.IGNORECASE)
 
 
 def _only_plan_title_words(raw: str) -> bool:

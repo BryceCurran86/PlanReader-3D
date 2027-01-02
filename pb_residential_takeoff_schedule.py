@@ -17,6 +17,7 @@ import io
 import math
 from typing import Any, Mapping, Optional, Sequence
 
+from pb_region import local_rows, measure
 from pb_residential_doors_at_solid_ends import NOT_MISSED
 
 SCHEMA_VERSION = "pb_residential_takeoff_schedule.v1"
@@ -1359,7 +1360,7 @@ def building_summary(schedules: Sequence[Mapping[str, Any]], names: Sequence[str
 
 
 def summary_csv(summary: Sequence[Mapping[str, Any]]) -> str:
-    buf = io.StringIO()
+    buf, summary = io.StringIO(), local_rows(summary)
     if summary:
         out = csv.DictWriter(buf, fieldnames=list(summary[0]))
         out.writeheader()
@@ -1371,12 +1372,13 @@ def export_schedule_csv(schedule: Mapping[str, Any]) -> str:
     buf = io.StringIO()
     out = csv.writer(buf)
     out.writerow(["Section", "Item", "Quantity", "Unit", "How it counts", "Status", "Trades", "Notes", "Authorised"])
-    for r in display_rows(schedule):
+    for r in local_rows(display_rows(schedule)):
         out.writerow([r["Section"], r["Item"].strip(), "" if r["Quantity"] is None else r["Quantity"], r["Unit"], r["How it counts"], r["Status"], r["Trades"],
                       r["Notes"], "NO (Review Only)"])
     out.writerow([])
     out.writerow(["Checks", "Result", "Total", "Sum of parts", "Difference", "Unit"])
     for c in schedule.get("checks") or ():
+        c = {**c, **{k: measure(c[k], c["unit"])[0] for k in ("total", "sum_of_parts", "difference")}, "unit": measure(0, c["unit"])[1]}
         out.writerow([c["check"], "OK" if c["passed"] else "CHECK THIS", c["total"], c["sum_of_parts"], c["difference"], c["unit"]])
     return buf.getvalue()
 

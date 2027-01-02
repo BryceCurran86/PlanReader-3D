@@ -4,6 +4,8 @@
  * residential proposal with embedded 3D render, room schedule, trade costing, GST & sign-off.
  */
 
+import { inAustralia, locale, region, say } from "./region.ts";
+
 export interface ProposalTradeLine {
   trade?: string;
   rate_key?: string;
@@ -39,6 +41,7 @@ export interface CommercialProposalInput {
   subtotalExGst: number;
   gstAmount: number;
   grandTotalIncGst: number;
+  taxPercent?: number;
   deltaIncGst: number;
   lines: readonly ProposalTradeLine[];
   rooms: readonly ProposalRoomRow[];
@@ -59,7 +62,7 @@ function aud(amount: number): string {
 }
 
 export function buildCommercialProposalHtml(input: CommercialProposalInput): string {
-  const today = new Date().toLocaleDateString("en-AU", { day: "2-digit", month: "short", year: "numeric" });
+  const today = new Date().toLocaleDateString(locale(), { day: "2-digit", month: "short", year: "numeric" });
   const totalFloorM2 = input.rooms.reduce((acc, r) => acc + (Number.isFinite(r.areaM2) ? r.areaM2 : 0), 0);
   const deltaSign = input.deltaIncGst >= 0 ? "+" : "";
   const tradeRows = input.lines
@@ -132,8 +135,8 @@ export function buildCommercialProposalHtml(input: CommercialProposalInput): str
       <div><strong>Project:</strong> ${esc(input.projectName)}</div>
       <div><strong>Workspace / Rev:</strong> ${esc(input.workspaceId)} · ${esc(input.revisionId)}</div>
       <div><strong>Date:</strong> ${esc(today)}</div>
-      <div><strong>Wind Class:</strong> AS 4055 ${esc(input.windClass)}</div>
-    </div>
+${inAustralia() ? `      <div><strong>Wind Class:</strong> AS 4055 ${esc(input.windClass)}</div>
+` : ""}    </div>
   </div>
   ${approvalBanner}
   <div class="grid">
@@ -146,8 +149,8 @@ export function buildCommercialProposalHtml(input: CommercialProposalInput): str
     <div class="card">
       <h3>Design Summary</h3>
       <div><strong>Enclosed Rooms:</strong> ${input.rooms.length} (${totalFloorM2.toFixed(2)} m² total floor)</div>
-      <div><strong>Australian Standards:</strong> ${esc(input.complianceSummary || `AS 4055 ${input.windClass} / NCC 2022 checked`)}</div>
-      <div><strong>Variation Delta:</strong> ${deltaSign}${aud(input.deltaIncGst)} inc GST</div>
+${inAustralia() ? `      <div><strong>Australian Standards:</strong> ${esc(input.complianceSummary || `AS 4055 ${input.windClass} / NCC 2022 checked`)}</div>
+` : ""}      <div><strong>Variation Delta:</strong> ${deltaSign}${aud(input.deltaIncGst)} inc GST</div>
     </div>
   </div>
   ${input.snapshotDataUrl ? `<img class="snapshot" src="${esc(input.snapshotDataUrl)}" alt="3D architectural render of ${esc(input.projectName)}" />` : ""}
@@ -158,7 +161,7 @@ export function buildCommercialProposalHtml(input: CommercialProposalInput): str
   </table>
   <div class="totals">
     <div><span>Subtotal (ex GST)</span><strong>${aud(input.subtotalExGst)}</strong></div>
-    <div><span>GST (10%)</span><strong>${aud(input.gstAmount)}</strong></div>
+    <div><span>GST (${input.taxPercent ?? region().taxPercent}%)</span><strong>${aud(input.gstAmount)}</strong></div>
     <div class="grand"><span>Total (inc GST)</span><span>${aud(input.grandTotalIncGst)}</span></div>
   </div>
   <h2>2. Room &amp; Finish Schedule</h2>
@@ -181,13 +184,14 @@ export function buildTradeBoqCsv(
   subtotalExGst: number,
   gstAmount: number,
   grandTotalIncGst: number,
+  taxPercent = region().taxPercent,
 ): string {
   const cell = (v: string | number) => {
     const s = String(v ?? "");
     return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };
   const rows: string[] = [
-    ["Project", "Trade", "Rate Key", "Quantity", "Unit", "Unit Rate (ex GST AUD)", "Line Total (ex GST AUD)"].map(cell).join(","),
+    ["Project", "Trade", "Rate Key", "Quantity", "Unit", say("Unit Rate (ex GST AUD)"), say("Line Total (ex GST AUD)")].map(cell).join(","),
   ];
   for (const ln of lines) {
     rows.push(
@@ -202,8 +206,8 @@ export function buildTradeBoqCsv(
       ].map(cell).join(","),
     );
   }
-  rows.push(["", "", "", "", "", "Subtotal (ex GST)", subtotalExGst.toFixed(2)].map(cell).join(","));
-  rows.push(["", "", "", "", "", "GST (10%)", gstAmount.toFixed(2)].map(cell).join(","));
-  rows.push(["", "", "", "", "", "Grand Total (inc GST)", grandTotalIncGst.toFixed(2)].map(cell).join(","));
+  rows.push(["", "", "", "", "", say("Subtotal (ex GST)"), subtotalExGst.toFixed(2)].map(cell).join(","));
+  rows.push(["", "", "", "", "", say(`GST (${taxPercent}%)`), gstAmount.toFixed(2)].map(cell).join(","));
+  rows.push(["", "", "", "", "", say("Grand Total (inc GST)"), grandTotalIncGst.toFixed(2)].map(cell).join(","));
   return rows.join("\r\n") + "\r\n";
 }

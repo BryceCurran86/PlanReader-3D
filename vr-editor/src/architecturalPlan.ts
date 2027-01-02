@@ -1,3 +1,4 @@
+import {drawnSize} from "./region.ts";
 import {swingLeafSpan} from "./localDoorMotion.ts";
 import {localDesignElevations} from "./designStoreys.ts";
 import {slabCorners} from "./independentSlabs.ts";
@@ -134,7 +135,7 @@ export function architecturalPlan(scene:SceneManifest,build:Pick<BuildState,"wal
      const a=i*Math.PI/24,b=(i+1)*Math.PI/24;
      line(p(hinge+sign*leaf*Math.cos(a),side*leaf*Math.sin(a)),p(hinge+sign*leaf*Math.cos(b),side*leaf*Math.sin(b)),"door");
     }
-    if(o.doorLeafWidthM!==undefined)labels.push({at:p(o.offsetM+o.widthM/2,side*.14),text:String(Math.round(o.doorLeafWidthM*1000))});
+    if(o.doorLeafWidthM!==undefined)labels.push({at:p(o.offsetM+o.widthM/2,side*.14),text:drawnSize(o.doorLeafWidthM*1000)});
    }else line(p(o.offsetM,0),p(cursor,0),"opening");
   }
   solid(cursor,length);
@@ -152,13 +153,13 @@ export function architecturalPlan(scene:SceneManifest,build:Pick<BuildState,"wal
     line(p(a[0],offset),p(b[0],offset),"dimension");
     for(const x of [a[0],b[0]])line(p(x,offset-.06),p(x,offset+.06),"dimension");
     const mm=Math.round(span*1000),ten=Math.round(mm/10)*10;
-    labels.push({at:p((a[0]+b[0])/2,offset+side*.10),text:String(Math.abs(mm-ten)<=2?ten:mm)+" clear"});
+    labels.push({at:p((a[0]+b[0])/2,offset+side*.10),text:drawnSize(Math.abs(mm-ten)<=2?ten:mm)+" clear"});
    }
    if(!clear){
     const offset=t+.24;
     line(p(0,offset),p(length,offset),"dimension");
     for(const x of [0,length])line(p(x,offset-.06),p(x,offset+.06),"dimension");
-    labels.push({at:p(length/2,offset+.11),text:String(Math.round(length*1000))});
+    labels.push({at:p(length/2,offset+.11),text:drawnSize(length*1000)});
    }
   }
  }

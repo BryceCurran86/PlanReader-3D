@@ -1,6 +1,7 @@
 /** Plan pages made from the house in the editor, for plan sets that came without them.
  * A page is made only when every item on it is accounted for: what is not known stops the page, and what was never read from the plans has to be
  * confirmed first. A made page says so on its face and is never a source for the take-off. */
+import {drawnScale,drawnSize,measure,region,say} from "./region.ts";
 import {architecturalPlan} from "./architecturalPlan.ts";
 import type {BuildState,PlacedWall,PlanPoint} from "./buildPlacement.ts";
 import {openingFits,planLength} from "./buildPlacement.ts";
@@ -141,18 +142,22 @@ export function pageStates(input:MissingPagesInput,confirmed:ReadonlySet<string>
 export const isMissing=(s:PageState)=>s.onPlans!==null&&!s.onPlans.length;
 
 // ---- paper -------------------------------------------------------------------------------------------------------------------------------------
-const W=420,H=297,EDGE=10,FOOT=30,SCALES=[20,50,100,200,250,500,1000];
+let W=420,H=297;
+const EDGE=10,FOOT=30,SCALES=[20,50,100,200,250,500,1000],SCALES_IN_FEET=[24,48,96,192,240,360,480,600,1200];
 const esc=(s:string)=>s.replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]!));
 const n2=(n:number)=>String(Math.round(n*100)/100);
 const PEN:Record<LineKind,[number,string,string?]>={outline:[.35,"#111"],opening:[.18,"#111"],roof:[.3,"#111"],ceiling:[.25,"#111"],ground:[.6,"#111"],cut:[.5,"#111"],hidden:[.15,"#777","1.2 .8"]};
-const write=(x:number,y:number,text:string,size=2.5,anchor="start",extra="")=>`<text x="${n2(x)}" y="${n2(y)}" font-size="${size}" text-anchor="${anchor}"${extra}>${esc(text)}</text>`;
+const write=(x:number,y:number,text:string,size=2.5,anchor="start",extra="")=>`<text x="${n2(x)}" y="${n2(y)}" font-size="${size}" text-anchor="${anchor}"${extra}>${esc(say(text))}</text>`;
 const stroke=(a:PlanPoint,b:PlanPoint,w:number,color="#111",dash?:string)=>`<line x1="${n2(a[0])}" y1="${n2(a[1])}" x2="${n2(b[0])}" y2="${n2(b[1])}" stroke="${color}" stroke-width="${w}"${dash?` stroke-dasharray="${dash}"`:""}/>`;
 type Box={x:number;y:number;w:number;h:number};
-const scaleFor=(w:number,h:number,box:Box)=>SCALES.find(s=>w*1000/s<=box.w&&h*1000/s<=box.h)??Math.ceil(Math.max(w*1000/box.w,h*1000/box.h)/500)*500;
-const fullPage:Box={x:EDGE+4,y:EDGE+6,w:W-2*EDGE-8,h:H-2*EDGE-FOOT-18};
+const scaleFor=(w:number,h:number,box:Box)=>(region().feet?SCALES_IN_FEET:SCALES).find(s=>w*1000/s<=box.w&&h*1000/s<=box.h)??Math.ceil(Math.max(w*1000/box.w,h*1000/box.h)/500)*500;
+let fullPage:Box;
+/** A3, or the 11 by 17 that printers stock where Letter is the office paper. */
+function takePaper(){[W,H]=region().letterPaper?[431.8,279.4]:[420,297];fullPage={x:EDGE+4,y:EDGE+6,w:W-2*EDGE-8,h:H-2*EDGE-FOOT-18};}
+takePaper();
 
 /** Title under a drawing, with the scale it is at. */
-const caption=(box:Box,title:string,scale:number)=>write(box.x+box.w/2,box.y+box.h+6,title,4,"middle",' font-weight="bold"')+write(box.x+box.w/2,box.y+box.h+10.5,`Scale 1:${scale} at A3`,2.6,"middle");
+const caption=(box:Box,title:string,scale:number)=>write(box.x+box.w/2,box.y+box.h+6,title,4,"middle",' font-weight="bold"')+write(box.x+box.w/2,box.y+box.h+10.5,`Scale ${drawnScale(scale)} at ${region().letterPaper?"11 x 17":"A3"}`,2.6,"middle");
 
 function viewOn(view:View,box:Box,scale:number,title:string,marks:{y:number;text:string}[]=[]):string{
  const [x0,y0,x1,y1]=view.bounds,k=1000/scale,ox=box.x+(box.w-(x1-x0)*k)/2,oy=box.y+(box.h+(y1-y0)*k)/2,at=(p:PlanPoint):PlanPoint=>[ox+(p[0]-x0)*k,oy-(p[1]-y0)*k];
@@ -199,7 +204,7 @@ function middleOf(ring:readonly PlanPoint[],avoid:readonly PlanPoint[]=[]):PlanP
 const sizeOf=(r:readonly PlanPoint[]):[number,number]=>[Math.max(...r.map(p=>p[0]))-Math.min(...r.map(p=>p[0])),Math.max(...r.map(p=>p[1]))-Math.min(...r.map(p=>p[1]))];
 const ringArea=(r:readonly PlanPoint[])=>Math.abs(r.reduce((n,a,i)=>{const b=r[(i+1)%r.length];return n+a[0]*b[1]-b[0]*a[1];},0))/2;
 const dimension=(a:PlanPoint,b:PlanPoint,out:PlanPoint,off:number):Flat=>{const p:PlanPoint=[a[0]+out[0]*off,a[1]+out[1]*off],q:PlanPoint=[b[0]+out[0]*off,b[1]+out[1]*off],t=.12;
- return {lines:[{a:p,b:q,w:.13},...[p,q].map(e=>({a:[e[0]-out[0]*t,e[1]-out[1]*t] as PlanPoint,b:[e[0]+out[0]*t,e[1]+out[1]*t] as PlanPoint,w:.13}))],texts:[{at:[(p[0]+q[0])/2+out[0]*.12,(p[1]+q[1])/2+out[1]*.12],text:String(Math.round(planLength(a,b)*1000)),clear:true,turn:Math.abs(b[1]-a[1])>Math.abs(b[0]-a[0])}]};};
+ return {lines:[{a:p,b:q,w:.13},...[p,q].map(e=>({a:[e[0]-out[0]*t,e[1]-out[1]*t] as PlanPoint,b:[e[0]+out[0]*t,e[1]+out[1]*t] as PlanPoint,w:.13}))],texts:[{at:[(p[0]+q[0])/2+out[0]*.12,(p[1]+q[1])/2+out[1]*.12],text:drawnSize(planLength(a,b)*1000),clear:true,turn:Math.abs(b[1]-a[1])>Math.abs(b[0]-a[0])}]};};
 function overall(points:readonly PlanPoint[],off:number):Flat{
  if(!points.length)return {lines:[],texts:[]};
  const x0=Math.min(...points.map(p=>p[0])),x1=Math.max(...points.map(p=>p[0])),z0=Math.min(...points.map(p=>p[1])),z1=Math.max(...points.map(p=>p[1]));
@@ -238,7 +243,7 @@ function elevationSheets(house:House):Sheet[]{
  const scale=Math.max(...views.map(v=>scaleFor(v.view.bounds[2]-v.view.bounds[0],v.view.bounds[3]-v.view.bounds[1],half[0])));
  const top=(v:View)=>Math.max(...v.lines.map(l=>Math.max(l.a[1],l.b[1])));
  return [0,2].map(i=>({title:`Elevations ${i/2+1} of 2`,notes:["Each view is named by the side of the floor plan it is seen from.","Cladding, gutters and downpipes are not named. Heights are above the lowest floor.",...(house.levels.some(l=>l.madeUp&&l.roof.length)?["The low flat roof over a storey that sticks out was not read from the plans."]:[])],
-  body:views.slice(i,i+2).map((v,j)=>viewOn(v.view,half[j],scale,`Elevation ${i+j+1}, ${SIDE_NAMES[v.side]}`,[...house.levels.map((l,n)=>({y:l.y,text:n?`Floor ${n+1}  +${Math.round(l.y*1000)}`:"Floor  0"})),...house.levels.slice(-1).map(l=>({y:l.y+Math.min(...outsideOf(l.walls).map(w=>Math.min(w.heightM,w.endHeightM??w.heightM))),text:"Lowest wall top  +"+Math.round((l.y+Math.min(...outsideOf(l.walls).map(w=>Math.min(w.heightM,w.endHeightM??w.heightM))))*1000)})),{y:top(v.view),text:"Highest point  +"+Math.round(top(v.view)*1000)}])).join("")}));
+  body:views.slice(i,i+2).map((v,j)=>viewOn(v.view,half[j],scale,`Elevation ${i+j+1}, ${SIDE_NAMES[v.side]}`,[...house.levels.map((l,n)=>({y:l.y,text:n?`Floor ${n+1}  +${drawnSize(l.y*1000)}`:"Floor  0"})),...house.levels.slice(-1).map(l=>({y:l.y+Math.min(...outsideOf(l.walls).map(w=>Math.min(w.heightM,w.endHeightM??w.heightM))),text:"Lowest wall top  +"+drawnSize((l.y+Math.min(...outsideOf(l.walls).map(w=>Math.min(w.heightM,w.endHeightM??w.heightM))))*1000)})),{y:top(v.view),text:"Highest point  +"+drawnSize(top(v.view)*1000)}])).join("")}));
 }
 function sectionSheets(house:House):Sheet[]{
  const half:Box[]=[0,1].map(i=>({x:fullPage.x,y:fullPage.y+i*(fullPage.h/2+4),w:fullPage.w,h:fullPage.h/2-14})),views=(["x","z"] as const).map(a=>section(house,a,bestCut(house,a)));
@@ -292,7 +297,7 @@ function itemSheets(input:MissingPagesInput,house:House,kind:"ceiling"|"electric
    if(tall&&name)flat.texts.push({at,text:kind==="ceiling"?`${name} ${h}${rise?` to ${h+rise}`:""}`:name,size:2.1,bold:true,clear:true,within:room});
    else{
    if(name)flat.texts.push({at:[at[0],at[1]-(kind==="ceiling"?.1:0)],text:name,size:2.3,bold:true,clear:true,within:room});
-   if(kind==="ceiling")flat.texts.push({at:[at[0],at[1]+.42],text:rise?`${h} to ${h+rise} raked`:String(h),size:2.1,bold:true,clear:true,within:room});
+   if(kind==="ceiling")flat.texts.push({at:[at[0],at[1]+.42],text:rise?`${drawnSize(h)} to ${drawnSize(h+rise)} raked`:drawnSize(h),size:2.1,bold:true,clear:true,within:room});
    }
   }
   const sorts=[...new Set(here.map(i=>i.itemId))].sort(),key=(id:string)=>String.fromCharCode(65+sorts.indexOf(id)%26)+(sorts.indexOf(id)>=26?"2":"");
@@ -312,20 +317,21 @@ function table(title:string,heads:[string,number][],rows:string[][],notes:string
   return {title:parts>1?`${title} ${p+1} of ${parts}`:title,body:out,notes};
  });
 }
-const mm=(v:number)=>Math.round(v*1000).toLocaleString("en-AU");
+const mm=(v:number)=>region().feet?drawnSize(v*1000):Math.round(v*1000).toLocaleString("en-AU");
 function openingSheets(input:MissingPagesInput):Sheet[]{
  const all=levelsOf(input).length,rows=numberedOpenings(input).map(q=>[q.tag,q.kind[0].toUpperCase()+q.kind.slice(1),...(all>1?[String(q.storey+1)]:[]),mm(q.o.widthM),mm(q.o.heightM),q.o.openingKind==="window"?mm(q.o.sillHeightM):"",q.o.glassFinish?q.o.glassFinish[0].toUpperCase()+q.o.glassFinish.slice(1):"",isExteriorBoundaryWall(q.wall)?"Outside":"Inside",q.rooms.map(r=>r.replace(/\s*\(no name on plan\)/i,"")).join(" / ")]);
  return table(PAGE_TITLES.openings,[["No.",18],["Type",50],...(all>1?[["Storey",18] as [string,number]]:[]),["Width mm",26],["Height mm",26],["Sill mm",24],["Glass",28],["Wall",24],["Rooms",150]],rows.sort((a,b)=>"DWO".indexOf(a[0][0])-"DWO".indexOf(b[0][0])||a[0].localeCompare(b[0])),["Sizes are the openings in the 3D house. Check them on site before ordering."]);
 }
 function finishSheets(input:MissingPagesInput):Sheet[]{
  const levels=levelsOf(input),all=levels.length,tiled=(s:string)=>s[0].toUpperCase()+s.slice(1);
- const rows=levels.flatMap((level,n)=>input.build.ceilings.filter(c=>c.levelId===level).map(c=>{const rise=c.profile?.riseM??0;return [(roomName(input,n,c.proposalId)??"Room").replace(/\s*\(no name on plan\)/i,""),...(all>1?[String(n+1)]:[]),ringArea(ceilingRing(c)).toFixed(1),c.previewFloorFinish?tiled(String(c.previewFloorFinish)):"Not stated",rise?`${mm(c.heightM)} to ${mm(c.heightM+rise)}`:mm(c.heightM),rise?"Raked":"Flat",c.junction==="square-set"?"Square set":c.junction==="shadowline"?"Shadowline":c.junction==="cove"?"Cornice":"Not stated"];}));
+ const rows=levels.flatMap((level,n)=>input.build.ceilings.filter(c=>c.levelId===level).map(c=>{const rise=c.profile?.riseM??0;return [(roomName(input,n,c.proposalId)??"Room").replace(/\s*\(no name on plan\)/i,""),...(all>1?[String(n+1)]:[]),measure(ringArea(ceilingRing(c)),"m²")[0].toFixed(1),c.previewFloorFinish?tiled(String(c.previewFloorFinish)):"Not stated",rise?`${mm(c.heightM)} to ${mm(c.heightM+rise)}`:mm(c.heightM),rise?"Raked":"Flat",c.junction==="square-set"?"Square set":c.junction==="shadowline"?"Shadowline":c.junction==="cove"?"Cornice":"Not stated"];}));
  return table(PAGE_TITLES.finishes,[["Room",110],...(all>1?[["Storey",20] as [string,number]]:[]),["Floor m²",28],["Floor finish",50],["Ceiling mm",50],["Ceiling",35],["Ceiling edge",45]],rows,["Areas are inside the rooms as they stand in the 3D house."]);
 }
 
 export type MadePage={kind:PageKind;title:string;svg:string};
 /** The pages asked for. Any that are not accounted for are refused, whatever the caller thinks. */
 export function makePages(kinds:readonly PageKind[],input:MissingPagesInput,confirmed:ReadonlySet<string>,day:string):MadePage[]{
+ takePaper();
  const house=houseOf(sourceLevels(input),input.build,input.shell,input.slabs),made:{kind:PageKind;sheet:Sheet;checked:number}[]=[];
  for(const state of pageStates(input,confirmed)){
   if(!kinds.includes(state.kind))continue;
@@ -339,5 +345,5 @@ export function makePages(kinds:readonly PageKind[],input:MissingPagesInput,conf
  });
 }
 export function pagesDocument(pages:readonly MadePage[],name:string):string{
- return `<!doctype html><html lang="en-AU"><head><meta charset="utf-8"><title>${esc(name)}: pages made from the 3D house</title><style>@page{size:A3 landscape;margin:0}body{margin:0;background:#ddd}svg{display:block;background:#fff}@media screen{svg{width:min(100%,1400px);height:auto;margin:12px auto;box-shadow:0 1px 6px #0006}}@media print{body{background:#fff}svg{width:420mm;height:296.5mm;break-after:page;break-inside:avoid}svg:last-child{break-after:auto}}</style></head><body>${pages.map(p=>p.svg).join("")}</body></html>`;
+ return `<!doctype html><html lang="${region().locale}"><head><meta charset="utf-8"><title>${esc(name)}: pages made from the 3D house</title><style>@page{size:${region().letterPaper?"11in 17in":"A3"} landscape;margin:0}body{margin:0;background:#ddd}svg{display:block;background:#fff}@media screen{svg{width:min(100%,1400px);height:auto;margin:12px auto;box-shadow:0 1px 6px #0006}}@media print{body{background:#fff}svg{width:${W}mm;height:${H-.5}mm;break-after:page;break-inside:avoid}svg:last-child{break-after:auto}}</style></head><body>${pages.map(p=>p.svg).join("")}</body></html>`;
 }

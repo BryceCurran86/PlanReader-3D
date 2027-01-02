@@ -2,11 +2,13 @@ import {useState} from "react";
 import type {BuildState,BuildAction,PlanPoint} from "./buildPlacement.ts";
 import {newPlacementId} from "./buildPlacement.ts";
 import {ITEM_CATALOGUE} from "./itemCatalogue.ts";
+import {measure} from "./region.ts";
 import {floorFinishTotals,houseBoundaryPolygon,snapPointInsideBoundary,validFloorFinishRegions} from "./floorFinishRegions.ts";
 const materials=ITEM_CATALOGUE.filter(i=>i.group==="floors"&&i.visual.kind==="surface");
 export function FloorFinishPanel({state,scope,level,blocked,onAction}:{state:BuildState;scope:string;level:string|null;blocked:boolean;onAction:(a:BuildAction)=>void}){
  const [points,setPoints]=useState<PlanPoint[]>([]),[itemId,setItemId]=useState(materials[0]?.id??""),[rate,setRate]=useState(0),[waste,setWaste]=useState(10),[editing,setEditing]=useState<string|null>(null);
  const walls=state.walls.filter(w=>w.levelId===level&&w.scopeKey===scope),existing=(state.floorFinishRegions??[]).filter(r=>r.levelId===level&&r.scopeKey===scope);
+ const [per,unit]=measure(1,"m²");
  if(!level||!walls.length)return null;
  const otherRegions=existing.filter(r=>r.id!==editing);
  const boundary=houseBoundaryPolygon(state.walls,scope,level);
@@ -23,7 +25,7 @@ export function FloorFinishPanel({state,scope,level,blocked,onAction}:{state:Bui
  <polygon points={points.map(p=>p.join(",")).join(" ")} fill={valid?"#68bf8780":"#d9a13b60"} stroke="#275b91" strokeWidth={.035}/>
  {points.map((p,i)=><circle key={i} cx={p[0]} cy={p[1]} r={.09} fill="#275b91" stroke="#fff" strokeWidth={.02}/>)}</svg>
  <label>Floor material <select value={itemId} onChange={e=>setItemId(e.target.value)}>{materials.map(m=><option key={m.id} value={m.id}>{m.label}</option>)}</select></label>
- <label>Rate ($/m²)<input type="number" min="0" max="10000" step="0.5" value={rate} onChange={e=>{const n=e.target.valueAsNumber;if(Number.isFinite(n)&&n>=0&&n<=10000)setRate(n);else if(e.target.value==="")setRate(0);}}/></label>
+ <label>{per===1?"Rate ($/m²)":`Rate ($/${unit})`}<input type="number" min="0" max="10000" step={per===1?"0.5":"0.05"} value={per===1?rate:Number((rate/per).toFixed(4))} onChange={e=>{const n=e.target.valueAsNumber*per;if(Number.isFinite(n)&&n>=0&&n<=10000)setRate(n);else if(e.target.value==="")setRate(0);}}/></label>
  <label>Waste (%)<input type="number" min="0" max="100" step="1" value={waste} onChange={e=>{const n=e.target.valueAsNumber;if(Number.isFinite(n)&&n>=0&&n<=100)setWaste(n);else if(e.target.value==="")setWaste(0);}}/></label>
  <div className="quick-preset-row">
   <button type="button" disabled={blocked||boundary.length<3} onClick={()=>setPoints(boundary)}>Whole floor</button>

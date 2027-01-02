@@ -22,13 +22,14 @@ from typing import Any, Mapping, Optional, Sequence
 import fitz
 from shapely.geometry import Point, Polygon, box
 from pb_residential_room_cells import NOTE_ABOUT_A_ROOM_RE
+from pb_imperial_sheets import ScalePattern
 from pb_shared_native_vector_inventory import page_text
 
 INGESTION_SUITE_SCHEMA_VERSION = "1.0.0"
 DEFAULT_CACHE_DIR = Path(__file__).resolve().parent / "planreader_data" / "pipeline_cache"
 
 # not part of a clock time: "1:50:18"
-_SCALE_RATIO_RE = re.compile(r"(?<![\d:])1\s*:\s*(50|75|100|125|150|200|250|500)\b(?!\s*:\s*\d)")
+_SCALE_RATIO_RE = ScalePattern(r"(?<![\d:])1\s*:\s*", "50|75|100|125|150|200|250|500", r"\b(?!\s*:\s*\d)")
 _DOOR_CODE_RE = re.compile(r"^(D\d{1,3}[A-Z]?|SD\d{1,2}|CD\d{1,2}|GD\d{1,2})$", re.IGNORECASE)
 _WIN_CODE_RE = re.compile(r"^(W\d{1,3}[A-Z]?|WIN\d{1,2}|GL\d{1,2})$", re.IGNORECASE)
 _FIN_CODE_RE = re.compile(r"^(FL\d{1,2}|WT\d{1,2}|P\d{1,2}|C\d{1,2}|TL\d{1,2}|CP\d{1,2})$", re.IGNORECASE)
@@ -1592,6 +1593,8 @@ def trace_outlined_vector_floor_plan(
             room_anchors += [{"name": name, "cx": x, "cy": y, "source": "room_schedule"} for name, x, y in numbered_rooms]
 
         # 3. Reuse proven preflight wall-band collectors + ISO-128 CAD heavy structural cut strokes
+        from pb_overseas_dimension_pen import without_dimension_lines
+        sheet_drawings = without_dimension_lines(sheet_drawings, page.get_text("words"), mm_per_pt=mm_per_pt) or sheet_drawings
         drw = sheet_drawings
         if grey_walls:
             from pb_residential_grey_walls import old_walls_in_black
@@ -1640,7 +1643,8 @@ def trace_outlined_vector_floor_plan(
         lettering = _lettering_boxes(all_tokens)
         bars = [p for p in bars if not _is_lettering(*p.bounds, lettering)]
 
-        if len(bars) < 4 and not walls_by_their_faces and len(room_anchors) >= 3 and walls_in_a_wall_pen(drw, mm_per_pt=mm_per_pt, no_walls_found=True):
+        from pb_overseas_rooms import rooms_named_together
+        if len(bars) < 4 and not walls_by_their_faces and (len(room_anchors) >= 3 or rooms_named_together(room_anchors, all_tokens) >= 3) and walls_in_a_wall_pen(drw, mm_per_pt=mm_per_pt, no_walls_found=True):
             return trace_outlined_vector_floor_plan(pdf_path, page_index, ocr_engine=ocr_engine, dpi_ocr=dpi_ocr, beside_other_views=beside_other_views,
                                                     read_at_mm_per_pt=read_at_mm_per_pt, walls_by_their_faces=True)
         if len(bars) < 4:
@@ -2474,6 +2478,9 @@ def trace_outlined_vector_floor_plan(
         exterior_wall_envelope = wall_out_to_its_brick(exterior_wall_envelope, drw, printed_sizes, mm_per_pt=mm_per_pt)
         from pb_residential_wall_envelope import not_round_a_stair_alone
         exterior_wall_envelope = not_round_a_stair_alone(exterior_wall_envelope, regions)
+        from pb_overseas_outside_wall import outside_wall_overseas
+        exterior_wall_envelope = outside_wall_overseas(
+            exterior_wall_envelope, drw, drawn_openings.get("openings") or (), regions, names_printed, mm_per_pt=mm_per_pt, region_of_interest=(bx0, by0, bx1, by1))
         from pb_residential_garage_doors import without_the_garage_below
         own = without_the_garage_below(drawn_openings.get("openings") or (), exterior_wall_envelope, names_printed, native_words, mm_per_pt=mm_per_pt)
         if len(own) < len(drawn_openings.get("openings") or ()):
@@ -2587,6 +2594,16 @@ def trace_outlined_vector_floor_plan(
         regions = decks_read_with_a_lobby(decks_without_their_gardens(regions, drw, mm_per_pt=mm_per_pt), native_words or ocr_words or ())
         regions = decks_by_their_own_paving(regions, drw, names_printed, drawn_openings.get("openings") or (), mm_per_pt=mm_per_pt)
         exterior_wall_envelope = outline_round_its_lobbies(exterior_wall_envelope, regions, mm_per_pt=mm_per_pt)
+        from pb_overseas_rooms import names_in_drawn_lettering, openings_not_through_walls, rooms_between_their_walls
+        drawn_openings = dict(drawn_openings, openings=openings_not_through_walls(
+            drawn_openings.get("openings") or (), drw, exterior_wall_envelope, mm_per_pt=mm_per_pt, region_of_interest=(bx0, by0, bx1, by1)))
+        from pb_overseas_outer_openings import openings_in_the_outer_wall
+        drawn_openings = dict(drawn_openings, openings=openings_in_the_outer_wall(
+            drawn_openings.get("openings") or (), drw, exterior_wall_envelope, mm_per_pt=mm_per_pt, region_of_interest=(bx0, by0, bx1, by1)))
+        from pb_overseas_window_sizes import with_printed_sizes
+        drawn_openings = dict(drawn_openings, openings=with_printed_sizes(drawn_openings["openings"], page, page_index))
+        regions = rooms_between_their_walls(regions, names_printed or names_in_drawn_lettering(room_anchors, all_tokens), drawn_openings["openings"], drw, exterior_wall_envelope,
+                                            mm_per_pt=mm_per_pt, region_of_interest=(bx0, by0, bx1, by1))
         from pb_residential_rooms_by_fittings import named_by_what_is_drawn
         from pb_residential_source_fixtures import fixtures_drawn_on
         regions = named_by_what_is_drawn(regions, [*(native_words or ()), *(w[:5] for w in ocr_words or ())],
@@ -2598,6 +2615,8 @@ def trace_outlined_vector_floor_plan(
         raised = garage_doors_shown_raised(drw, regions, drawn_openings.get("openings") or (), exterior_wall_envelope, mm_per_pt=mm_per_pt)
         if raised:
             drawn_openings = dict(drawn_openings, openings=corrected_openings([*(o for o in drawn_openings.get("openings") or () if o.get("opening_id") not in {r["opening_id"] for r in raised}), *raised], page_index, mm_per_pt, _drawn_lines))
+        from pb_overseas_outer_openings import garage_doors_once
+        drawn_openings = dict(drawn_openings, openings=garage_doors_once(drawn_openings.get("openings") or (), mm_per_pt=mm_per_pt))
         if drawn_openings.get("abstained_arcs"):
             from pb_residential_swings_not_doors import shower_screens
             drawn_openings = dict(drawn_openings, abstained_arcs=shower_screens(drawn_openings["abstained_arcs"], regions, drw, mm_per_pt))

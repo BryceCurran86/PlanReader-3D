@@ -18,6 +18,7 @@ import sqlite3
 from typing import Any, Mapping, Optional
 
 from pb_data_dir import planreader_data_dir
+from pb_region import current
 
 DEFAULT_RATEBOOK_DB = planreader_data_dir() / "company_ratebook.db"
 
@@ -140,7 +141,7 @@ def load_saved_ratebook(db_path: Path | str = DEFAULT_RATEBOOK_DB) -> dict[str, 
         "rate_overrides": rates,
         "lms_splits": lms_splits,
         "margin_pct": float(settings.get("margin_pct", "0.0")),
-        "gst_pct": float(settings.get("gst_pct", "10.0")),
+        "gst_pct": float(settings["gst_pct"]) if settings.get("gst_pct") else current().tax_percent,
         "stud_spacing_override_mm": int(settings["stud_spacing_override_mm"]) if settings.get("stud_spacing_override_mm", "").isdigit() else None,
         "company_name": settings.get("company_name", "PlanReader Estimating"),
         "company_abn": settings.get("company_abn", ""),

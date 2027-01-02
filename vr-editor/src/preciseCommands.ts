@@ -1,8 +1,11 @@
 import type {PlacedWall,CeilingDraft,BuildAction} from "./buildPlacement.ts";
 import {exactDraftWall} from "./vrDraftGeometry.ts";
+/** "14 feet 3 inches" and 8'6" as millimetres, so a command reads the same in either. */
+const inMillimetres=(said:string)=>said.replace(/(-?)(\d+(?:\.\d+)?) ?(?:'|feet|foot|ft)(?:[ -]?(\d+(?:\.\d+)?) ?(?:"|inches|inch|in\b))?|(-?)(\d+(?:\.\d+)?) ?(?:"|inches|inch\b)/gi,
+ (_,s1,ft,inch,s2,only)=>(s1||s2||"")+Math.round(only!==undefined?Number(only)*25.4:Number(ft)*304.8+Number(inch??0)*25.4)+" mm");
 export type PreciseCommand={kind:"wall"|"ceiling";field:"height"|"length"|"x"|"z";mm:number;relative:boolean};
 export function parsePreciseCommand(input:string):PreciseCommand|null{
- const s=input.trim().toLowerCase().replace(/[.!?]$/,"").replace(/\s+/g," ").replace(/\b(\d)\s*,\s*(\d{3})\b/g,"$1$2");
+ const s=inMillimetres(input).trim().toLowerCase().replace(/[.!?]$/,"").replace(/\s+/g," ").replace(/\b(\d)\s*,\s*(\d{3})\b/g,"$1$2");
  if(s.length>160)return null;
  const match=s.match(/^(?:set|make) (?:this |the )?(wall|ceiling) (height|length|x|z)(?: to)? (-?\d+(?:\.\d+)?) (mm|millimetres?|millimeters?|cm|centimetres?|centimeters?|m|metres?|meters?)$/)
   ??s.match(/^(?:set|make) (?:this |the )?(wall|ceiling) (-?\d+(?:\.\d+)?) (mm|millimetres?|millimeters?|cm|centimetres?|centimeters?|m|metres?|meters?) (high|long)$/)?.map((v,i,a)=>i===2?a[4]==="high"?"height":"length":i===3?a[2]:i===4?a[3]:v);

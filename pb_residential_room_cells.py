@@ -1509,6 +1509,7 @@ def _rooms_opening_into(piece, openings, rooms, mm: float) -> int:
 
 
 HALL_CUPBOARD_RE = re.compile(r"^(?:LINEN|BROOM)(?:\s+(?:CUPBOARD|CPD))?$")
+HALL_CLOSET_RE = re.compile(r"^(?:LINEN|BROOM|ROBE|CUPBOARD)(?:\s+(?:CUPBOARD|CPD|\d))?$")
 THINNEST_WALL_MM = 40.0
 
 
@@ -1591,8 +1592,10 @@ def halls_by_their_doorways(regions, openings, outer_ring, *, mm_per_pt: float, 
     So is a floor named only after the linen or broom cupboard along it, when it is too big to be the cupboard."""
     from shapely.geometry import Polygon, box
 
+    from pb_imperial_sheets import country_of_the_plans
     from pb_residential_wall_envelope import outline_shape
 
+    overseas = country_of_the_plans()          # closets open off the hall on American plans, and each has its name printed
     outer = outline_shape(outer_wall) if outer_wall else Polygon(outer_ring).buffer(0) if outer_ring and len(outer_ring) >= 4 else None
     doorways = [box(*o["bounds_pdf_pts"]) for o in openings or () if o.get("bounds_pdf_pts")
                 and o.get("opening_category") in ("door", "hinged_door", "cavity_slider", "open_passage", "sliding_door")]
@@ -1600,7 +1603,8 @@ def halls_by_their_doorways(regions, openings, outer_ring, *, mm_per_pt: float, 
     for r in regions:
         row = dict(r)
         cupboards = [str(t).upper() for t in row.get("labels") or ()]
-        named_for_a_cupboard = bool(cupboards) and all(HALL_CUPBOARD_RE.match(t) for t in cupboards) and float(row.get("area_m2") or 0) > MAX_CUPBOARD_M2
+        along_it = HALL_CUPBOARD_RE if overseas is None or float(row.get("area_m2") or 0) <= MAX_ROBE_M2 else HALL_CLOSET_RE
+        named_for_a_cupboard = bool(cupboards) and all(along_it.match(t) for t in cupboards) and float(row.get("area_m2") or 0) > MAX_CUPBOARD_M2
         if (row.get("role") == "unclassified_enclosed_region" or named_for_a_cupboard) and outer is not None and len(row.get("polygon_pdf_pts") or ()) >= 3:
             shape = Polygon(row["polygon_pdf_pts"]).buffer(0)
             if (shape.area * (mm_per_pt / 1000.0) ** 2 >= MIN_HALL_M2 and shape.intersection(outer).area >= 0.95 * shape.area

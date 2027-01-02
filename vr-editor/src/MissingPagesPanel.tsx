@@ -1,3 +1,4 @@
+import {locale} from "./region";
 import {useEffect,useMemo,useRef,useState} from "react";
 import {NEVER_MADE,isMissing,makePages,pageStates,pagesDocument} from "./missingPages";
 import type {MissingPagesInput,PageKind,PlanPagesNote} from "./missingPages";
@@ -29,7 +30,7 @@ export function MissingPagesPanel({input,onClose}:{input:Omit<MissingPagesInput,
  function make(){
   if(!full||!ready.length)return;
   try{
-   const pages=makePages(ready.map(s=>s.kind),full,confirmed,new Date().toLocaleDateString("en-AU",{day:"numeric",month:"long",year:"numeric"}));
+   const pages=makePages(ready.map(s=>s.kind),full,confirmed,new Date().toLocaleDateString(locale(),{day:"numeric",month:"long",year:"numeric"}));
    setHtml(pagesDocument(pages,input.name));setSaid(`${pages.length} page${pages.length===1?"":"s"} made.`);
   }catch(e){setSaid(e instanceof Error?e.message:"The pages could not be made.");}
  }

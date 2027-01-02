@@ -38,6 +38,7 @@ import requests
 import streamlit as st
 from PIL import Image, ImageDraw, ImageFont
 
+from pb_region import REGIONS, Region, current as region_now, install_wording, local_rows, region_for, say as region_say, set_region
 from pb_takeoff_row_contract import (
     COMMERCIAL_PROVENANCE_FIELDS as TAKEOFF_PROVENANCE_FIELDS,
     EDITABLE_FIELDS as TAKEOFF_EDITABLE_FIELDS,
@@ -3557,6 +3558,14 @@ def copy_takeoff_rows_to_level(workspace_id: int, row_ids: Sequence[int], target
     return created
 
 
+def job_region(workspace_id: int) -> Region:
+    """The country of a job: its own, else the company's in JobHub, else Australia."""
+    chosen = str(workspace_setting(workspace_id, "country", "") or "")
+    if chosen:
+        return region_for(chosen, feet=str(workspace_setting(workspace_id, "measure_in", "metric")) == "feet")
+    return st.session_state.get("company_region") or region_for("AU")
+
+
 def _quote_settings(workspace_id: int) -> dict[str, Any]:
     def f(key: str, default: float, min_val: float | None = None) -> float:
         val = to_float(workspace_setting(workspace_id, key, default), default)
@@ -3567,7 +3576,7 @@ def _quote_settings(workspace_id: int) -> dict[str, Any]:
         return val
 
     return {
-        "gst_rate_pct": f("gst_rate_pct", 10.0, 0.0),
+        "gst_rate_pct": f("gst_rate_pct", region_now().tax_percent, 0.0),
         "pricing_margin_pct": f("pricing_margin_pct", 0.0, 0.0),
         "default_coverage_m2_per_litre": f("default_coverage_m2_per_litre", 12.0, 0.01),
         "default_productivity_m2_per_hour": f("default_productivity_m2_per_hour", 8.0, 0.01),
@@ -3761,7 +3770,7 @@ def quote_summary_frame(workspace_id: int) -> pd.DataFrame:
 
 def per_level_summary_csv(workspace_id: int) -> str:
     frame = quote_summary_frame(workspace_id)
-    return frame.to_csv(index=False) if not frame.empty else ""
+    return local_rows(frame).to_csv(index=False) if not frame.empty else ""
 
 
 def quote_workbook_bytes(workspace_id: int) -> bytes:
@@ -3815,7 +3824,7 @@ def quote_workbook_bytes(workspace_id: int) -> bytes:
     output = io.BytesIO()
     with pd.ExcelWriter(output, engine="openpyxl") as writer:
         for sheet_name, frame in sheets:
-            frame.to_excel(writer, index=False, sheet_name=sheet_name[:31])
+            local_rows(frame).to_excel(writer, index=False, sheet_name=sheet_name[:31])
             ws = writer.book[sheet_name[:31]]
             ws.freeze_panes = "A2"
             ws.auto_filter.ref = ws.dimensions
@@ -3849,7 +3858,7 @@ def quote_pdf_bytes(workspace_id: int) -> bytes:
     grand = to_float(subtotal_ex + gst_amount)
 
     from reportlab.lib import colors
-    from reportlab.lib.pagesizes import A4
+    from pb_region import measure, page_size, say
     from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
     from reportlab.lib.units import mm
     from reportlab.platypus import (
@@ -3862,7 +3871,7 @@ def quote_pdf_bytes(workspace_id: int) -> bytes:
     )
 
     buf = io.BytesIO()
-    doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=18 * mm, rightMargin=18 * mm, topMargin=16 * mm, bottomMargin=16 * mm)
+    doc = SimpleDocTemplate(buf, pagesize=page_size(), leftMargin=18 * mm, rightMargin=18 * mm, topMargin=16 * mm, bottomMargin=16 * mm)
     styles = getSampleStyleSheet()
     title_style = ParagraphStyle("PTitle", parent=styles["Title"], fontSize=18, spaceAfter=2)
     small = ParagraphStyle("PSmall", parent=styles["Normal"], fontSize=9, textColor=colors.HexColor("#5f574f"))
@@ -3887,7 +3896,7 @@ def quote_pdf_bytes(workspace_id: int) -> bytes:
     flow.append(info)
     flow.append(Spacer(1, 8))
 
-    flow.append(Paragraph("Per-level pricing (ex GST)", h2))
+    flow.append(Paragraph(say("Per-level pricing (ex GST)"), h2))
     flow.append(Paragraph(
         f"Internal pricing basis: <b>{pricing_basis_label(settings['internal_pricing_basis'])}</b>"
         + (" — internal wall rates apply to each level's floor area (floor m²), with measured wall m² shown for reference." if settings["internal_pricing_basis"] == "floor_m2" else " — internal rates apply to each measured wall area."),
@@ -3907,6 +3916,13 @@ def quote_pdf_bytes(workspace_id: int) -> bytes:
                      f"{to_float(levels['count'].sum()):,.1f}", f"{to_float(levels['paint_litres'].sum()):,.1f}",
                      f"{to_float(levels['labour_hours'].sum()):,.1f}", f"${sub_total:,.2f}", f"${markup:,.2f}",
                      f"${gst_amount:,.2f}", f"${grand:,.2f}"])
+        in_feet = {2: "m²", 3: "m²", 4: "lm", 6: "l"}
+        body = [[say(c) for c in body[0]]] + [[f"{measure(float(c.replace(',', '')), in_feet[i])[0]:,.1f}" if i in in_feet else say(c) for i, c in enumerate(r)] for r in body[1:]]
+        if region_now().feet:
+            body[0][2:5], body[0][6] = ["Sq ft", "Floor sq ft", "Lin ft"], "Paint (gal)"
+        elif region_now().code == "GB":
+            body[0][-1] = "Total inc VAT"
+        body[0] = [Paragraph(f"<font color='white'><b>{c}</b></font>", ParagraphStyle("PHead", fontSize=7.2, leading=8.4)) for c in body[0]] if region_now().code != "AU" else body[0]
         table = Table(body, repeatRows=1, colWidths=[20 * mm, 12 * mm, 15 * mm, 15 * mm, 12 * mm, 13 * mm, 16 * mm, 19 * mm, 23 * mm, 17 * mm, 14 * mm, 23 * mm])
         table.setStyle(TableStyle([
             ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
@@ -3922,7 +3938,7 @@ def quote_pdf_bytes(workspace_id: int) -> bytes:
         flow.append(table)
     flow.append(Spacer(1, 6))
     flow.append(HRFlowable(width="100%", thickness=0.5, color=colors.HexColor("#8B6F47")))
-    flow.append(Paragraph(f"<b>Mark-up (ex GST):</b> {settings['pricing_margin_pct']:.1f}% · <b>GST:</b> {settings['gst_rate_pct']:.1f}% · <b>Total inc GST:</b> ${grand:,.2f}", h2))
+    flow.append(Paragraph(say(f"<b>Mark-up (ex GST):</b> {settings['pricing_margin_pct']:.1f}% · <b>GST:</b> {settings['gst_rate_pct']:.1f}% · <b>Total inc GST:</b> ${grand:,.2f}"), h2))
     flow.append(Paragraph(str(settings["quote_footer"]), small))
     doc.build(flow)
     return buf.getvalue()
@@ -4412,7 +4428,7 @@ def excel_export_bytes(workspace_id: int) -> bytes:
     output = io.BytesIO()
     with pd.ExcelWriter(output, engine="openpyxl") as writer:
         for sheet_name, frame in sheets:
-            frame.to_excel(writer, index=False, sheet_name=sheet_name[:31])
+            local_rows(frame).to_excel(writer, index=False, sheet_name=sheet_name[:31])
             ws = writer.book[sheet_name[:31]]
             ws.freeze_panes = "A2"
             ws.auto_filter.ref = ws.dimensions
@@ -4930,7 +4946,7 @@ def _progress_package_readme(workspace: dict[str, Any], takeoff: pd.DataFrame, p
         lines.append(f"Measured m2:      {to_float(work.loc[work['unit'].map(_normalise_unit).eq('m²'), 'quantity'].sum()):,.2f}")
         lines.append(f"Paint litres:     {to_float(work['paint_litres'].sum()):,.2f}")
         lines.append(f"Labour hours:     {to_float(work['labour_hours'].sum()):,.2f}")
-        lines.append(f"Value ex GST:     ${to_float(work['value_ex_gst'].sum()):,.2f}")
+        lines.append(region_say(f"Value ex GST:     ${to_float(work['value_ex_gst'].sum()):,.2f}"))
         if "row_role" in takeoff.columns:
             floor = takeoff.loc[
                 takeoff["row_role"].fillna("").eq("floor_area")
@@ -8381,6 +8397,19 @@ def settings_page(workspace:dict[str,Any],bridge:JobHubBridge | None,session_api
             st.write(f"JobHub tables detected: `{', '.join(sorted(bridge.table_names())[:30])}`")
         except Exception as exc:
             st.error(f"JobHub bridge error: {exc}")
+    wid=int(workspace["id"])
+    codes=list(REGIONS)
+    country=st.selectbox("Country this job is in",codes,index=codes.index(region_now().code),format_func=lambda c:REGIONS[c].name,key=f"job_country_{wid}",help="Sets the money, tax, room names, paper size, and metres or feet. Measurements are kept in metric, so nothing is lost by changing it.")
+    feet=region_for(country).feet
+    if country!="AU":
+        feet=st.radio("Show measurements in",["Feet and inches","Metres and millimetres"],index=0 if (region_now().feet if country==region_now().code else feet) else 1,key=f"job_units_{wid}_{country}")=="Feet and inches"
+        if REGIONS[country].tax_note:
+            st.caption(REGIONS[country].tax_note)
+    if (country,feet)!=(region_now().code,region_now().feet) and st.button("Save country",type="primary"):
+        set_workspace_setting(wid,"country",country)
+        set_workspace_setting(wid,"measure_in","feet" if feet else "metric")
+        set_workspace_setting(wid,"gst_rate_pct",REGIONS[country].tax_percent)
+        st.rerun()
     st.markdown("<div class='pb-card'>",unsafe_allow_html=True)
     st.subheader("Project-level settings")
     st.caption("Defaults used by the take-off and quotation for this job only. Rows keep their own values where already set; these are the fallbacks and quote pricing inputs.")
@@ -8392,7 +8421,7 @@ def settings_page(workspace:dict[str,Any],bridge:JobHubBridge | None,session_api
         wall_height=s3.number_input("Default wall height (m)",min_value=0.5,value=float(workspace_setting(wid,"default_wall_height_m",2.7)),step=0.1)
         p1,p2=st.columns(2)
         margin=p1.number_input("Pricing mark-up (%)",min_value=0.0,value=float(workspace_setting(wid,"pricing_margin_pct",0.0)),step=0.5)
-        gst=p2.number_input("GST rate (%)",min_value=0.0,value=float(workspace_setting(wid,"gst_rate_pct",10.0)),step=0.5)
+        gst=p2.number_input("GST rate (%)",min_value=0.0,value=float(workspace_setting(wid,"gst_rate_pct",region_now().tax_percent)),step=0.5)
         basis=st.radio("Internal wall pricing basis",options=["wall_m2","floor_m2"],format_func=lambda o:"Wall m² (rate × measured wall area)" if o=="wall_m2" else "Floor m² (rate × each level's floor area)",index=0 if workspace_setting(wid,"internal_pricing_basis","wall_m2")!="floor_m2" else 1,help="Wall m² prices internal wall rows from their measured wall area. Floor m² prices internal wall rows from each level's internal floor area (rate × floor m²), with measured wall m² still shown for reference in the schedule and quotation. Floor-area rows are never priced themselves.")
         header=st.text_input("Quote header / company name",value=str(workspace_setting(wid,"quote_header","PlanReader Estimating")))
         footer=st.text_area("Quote footer",value=str(workspace_setting(wid,"quote_footer","Valid for 30 days. All quantities require estimator review against the current issued drawings and specification before pricing or construction use.")),height=90)
@@ -8475,6 +8504,8 @@ def _main_rerun() -> None:
     if not workspace:
         st.session_state.pop("workspace_id",None)
         st.rerun()
+    install_wording(st)
+    set_region(job_region(int(workspace["id"])))
     menu_options = [
         "Dashboard",
         "Job & Documents",

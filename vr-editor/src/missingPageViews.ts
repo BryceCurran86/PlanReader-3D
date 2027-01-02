@@ -1,5 +1,7 @@
 /** The views a made plan page is drawn from: outside elevations with hidden lines left out, cuts through the house, and the roof from above.
  * Everything is in model metres. A view is drawn only from what stands in the editor; nothing is added to make it look finished. */
+import {wallsPastRoof} from "./wallsPastRoof.ts";
+import {drawnSize} from "./region.ts";
 import type {BuildState,CeilingDraft,PlacedWall,PlanPoint} from "./buildPlacement.ts";
 import {openingFits,planLength,wallHeightAt} from "./buildPlacement.ts";
 import {wallAssembly,isExteriorBoundaryWall} from "./wallProfiles.ts";
@@ -54,9 +56,11 @@ const threes=(v:readonly (readonly number[])[],y:number):V[][]=>{const out:V[][]
 /** The upright pieces that close a roof down to the walls, as the 3D view draws them. */
 function closing(shell:DraftShell|null):(readonly (readonly number[])[])[]{
  if(!shell)return [];
- if(shell.gableDrafts?.length)return shell.gableDrafts.map(g=>g.vertices);
+ // an outer wall the roof stops against stands up past it, as at a boundary
+ const past=wallsPastRoof(shell.bearingWalls??[],shell.roofSections??[]),up=[...past.raised.map(g=>g.vertices),...(past.capping.length?[past.capping]:[])];
+ if(shell.gableDrafts?.length)return [...shell.gableDrafts.map(g=>g.vertices),...up];
  const own=shell.surfaces.some(s=>s.kind==="roof"&&roofSkinAndGables(s.vertices).gables.length);
- return [...(own?[]:(shell.gableCandidates??[]).map(g=>g.vertices)),...(shell.gableInfill?.length?[shell.gableInfill]:[])];
+ return [...(own?[]:(shell.gableCandidates??[]).map(g=>g.vertices)),...(shell.gableInfill?.length?[shell.gableInfill]:[]),...up];
 }
 const floorTop=(shell?:DraftShell|null)=>(shell?.surfaces??[]).filter(s=>s.kind==="floor").flatMap(s=>s.vertices).filter((_,i,all)=>all.slice(i-i%3,i-i%3+3).every(v=>v[1]>0));
 
@@ -249,7 +253,7 @@ export function section(house:House,along:"x"|"z",cut:number):View{
     const m=x0+(x1-x0)*.5,at=(x:number)=>ceilingHeightAt(ceiling,p(x)),steps=ceiling.profile?.kind==="vaulted"?24:1,hs=Array.from({length:steps+1},(_,n)=>at(x0+(x1-x0)*n/steps));
     hs.slice(1).forEach((h,n)=>line([x0+(x1-x0)*n/steps,foot+hs[n]],[x0+(x1-x0)*(n+1)/steps,foot+h],"ceiling"));
     const low=Math.min(...hs),high=Math.max(...hs);
-    line([m,foot],[m,foot+at(m)],"hidden");texts.push({at:[m+.08,foot+at(m)/2],text:high-low<.005?String(Math.round(low*1000)):`${Math.round(low*1000)} to ${Math.round(high*1000)}`,small:true});
+    line([m,foot],[m,foot+at(m)],"hidden");texts.push({at:[m+.08,foot+at(m)/2],text:high-low<.005?drawnSize(low*1000):`${drawnSize(low*1000)} to ${drawnSize(high*1000)}`,small:true});
    }
   }
   for(const t of level.roof){
@@ -269,7 +273,7 @@ export function section(house:House,along:"x"|"z",cut:number):View{
    const run:typeof spans=[];for(const s of tops){const last=run[run.length-1];if(last&&Math.abs(last.y-s.y)<.003&&s.x0<=last.x1+.02)last.x1=Math.max(last.x1,s.x1);else run.push({...s});}
    for(const s of run)box(s.x0,s.x1,s.y-thick,s.y);
   }
-  texts.push({at:[Infinity,level.y],text:level===house.levels[0]?"Floor 0":`Floor +${Math.round(level.y*1000)}`});
+  texts.push({at:[Infinity,level.y],text:level===house.levels[0]?"Floor 0":`Floor +${drawnSize(level.y*1000)}`});
  }
  for(const s of house.slabs){const y=(house.levels.find(l=>l.id===s.levelId)?.y??0)+s.topM,met=crossings(slabCorners(s),i,cut);for(let k=0;k+1<met.length;k+=2)box(met[k],met[k+1],y-s.thicknessMm/1000,y);}
  const b=bounds(lines,fills);

@@ -263,6 +263,10 @@ def publish_workspace_to_local_vr(
     if org is not None:
         m_copy["scope"]["organizationId"] = int(org) if org.isdigit() else org
     d_copy.setdefault("source", {})["workspaceId"] = slug
+    from pb_region import current, for_the_editor
+    if country := for_the_editor():
+        m_copy["region"] = {**country, "taxPercent": (base_live_costing or {}).get("gst_pct", current().tax_percent)}
+        base_live_costing = {"currency": current().currency, "gst_pct": current().tax_percent, **(base_live_costing or {})}
     sc = m_copy["scope"]
     new_key = json.dumps(
         [sc["workspaceId"], sc["projectId"], sc["documentId"], sc["revisionId"], sc["snapshotId"], sc["sourceSha256"], sc["modelRevision"]],

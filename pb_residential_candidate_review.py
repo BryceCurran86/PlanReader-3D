@@ -873,7 +873,7 @@ def collect_candidate_evidence(source, digest, result, dimension_stage, registra
         rate_overrides=saved_rb.get("rate_overrides"),
         lms_splits=saved_rb.get("lms_splits"),
         margin_pct=saved_rb.get("margin_pct", 0.0),
-        gst_pct=saved_rb.get("gst_pct", 10.0),
+        gst_pct=saved_rb.get("gst_pct"),
     )
     nine_trade_takeoff["live_trade_costing"]=live_trade_costing
     from pb_residential_takeoff_schedule import (

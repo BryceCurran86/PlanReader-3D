@@ -1,3 +1,4 @@
+import {localFraming,trussSpacingAuthority} from "./localFraming.ts";
 import type {DraftShell} from "./connectedDraftShell.ts";
 import {profileDetails} from "./wallProfiles.ts";
 import {planLength} from "./buildPlacement.ts";
@@ -32,9 +33,9 @@ export function nominalRoofTrusses(shell:DraftShell):TrussPreview{
  if(Math.abs(area-(u1-u0)*(v1-v0))>EPS*Math.max(1,area))return empty("Nonrectangular roof needs engineered truss layout");
  const ceilingTriangles=(shell.explicitCeilings??[]).flatMap(c=>{const vertices=ceilingFeatureVertices(c);return Array.from({length:vertices.length/3},(_,i)=>vertices.slice(i*3,i*3+3));});
  const at=(u:number,v:number,y:number):P=>[u*rx+v*nx,y,u*rz+v*nz];
- const result:TrussPreview={members:[],rods:[],plates:[],speedBrace:[],nailPlates:[],stations:0,blocked:0,scissorStations:0,blockedClearance:0,blockedAperture:0,spacingAuthority:"illustrative_900mm_not_schedule"};
+ const result:TrussPreview={members:[],rods:[],plates:[],speedBrace:[],nailPlates:[],stations:0,blocked:0,scissorStations:0,blockedClearance:0,blockedAperture:0,spacingAuthority:trussSpacingAuthority()};
  // AU residential truss cue is commonly 900 mm; VR-only, not fabricator layout.
- const spacing=.9,count=Math.ceil((u1-u0)/spacing);
+ const spacing=localFraming().truss,count=Math.ceil((u1-u0)/spacing);
  const member=(a:P,b:P)=>{if(Math.hypot(a[0]-b[0],a[1]-b[1],a[2]-b[2])>EPS)result.members.push({a,b,width:.045,depth:.09});};
  const stationUs:number[]=[];
  const jointBag:P[]=[];

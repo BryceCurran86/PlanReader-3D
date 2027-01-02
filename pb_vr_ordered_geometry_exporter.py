@@ -3131,19 +3131,28 @@ def recalculate_takeoff_from_vr_draft(
     gst_pct: Optional[float] = None,
     published_vr_draft: Optional[Mapping[str, Any]] = None,
 ) -> dict[str, Any]:
+    """The live price of an edited house, in the money and at the tax of the country it was published for."""
+    from pb_region import region_of_costing, working_in
+    with working_in(region_of_costing(base_live_costing)):
+        return _recalculated(base_live_costing, edited_vr_draft, rate_overrides, margin_pct, gst_pct, published_vr_draft)
+
+
+def _recalculated(base_live_costing: Mapping[str, Any], edited_vr_draft: Mapping[str, Any], rate_overrides: Optional[Mapping[str, float]], margin_pct: Optional[float],
+                  gst_pct: Optional[float], published_vr_draft: Optional[Mapping[str, Any]]) -> dict[str, Any]:
     """Recalculate physical quantities and exact-cent AUD costing live from an edited vr-editor draft (T68 + AG20).
 
     The quantities measured off the plans stand. With the draft as it was published, each moves by what the edit added or took
     away in the model, so an unedited model costs exactly what the take-off does.
     """
     from decimal import Decimal, ROUND_HALF_UP
+    from pb_region import current, starting_rate, tax_rate
     from pb_residential_roof_exterior_costing import DEFAULT_EDITABLE_TRADE_RATES_AUD
 
     live_qty_updates, metrics = _quantities_of_a_vr_draft(edited_vr_draft)
     published = _quantities_of_a_vr_draft(published_vr_draft)[0] if published_vr_draft else None
     overrides = dict(rate_overrides or {})
     m_pct = float(margin_pct if margin_pct is not None else base_live_costing.get("margin_pct") or 0.0)
-    g_pct = float(gst_pct if gst_pct is not None else base_live_costing.get("gst_pct") or 10.0)
+    g_pct = tax_rate(gst_pct if gst_pct is not None else base_live_costing.get("gst_pct"))
 
     def _m(d: Decimal) -> Decimal:
         return d.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
@@ -3164,7 +3173,7 @@ def recalculate_takeoff_from_vr_draft(
                 qty = max(0.0, measured + live_qty_updates.get(rk, 0.0) - published.get(rk, 0.0))
             if qty <= 0:
                 continue
-            rate = float(overrides.get(rk, ln.get("unit_rate") or (DEFAULT_EDITABLE_TRADE_RATES_AUD.get(rk) or {}).get("rate") or 0.0))
+            rate = float(overrides.get(rk, ln.get("unit_rate") or starting_rate(DEFAULT_EDITABLE_TRADE_RATES_AUD.get(rk) or {})))
             lt = _m(Decimal(str(round(qty, 4))) * Decimal(str(round(rate, 2))))
             sub_dec += lt
             new_lines.append({**dict(ln), "trade": str(ln.get("trade") or ln.get("item") or rk), "quantity": round(qty, 3), "unit_rate": round(rate, 2), "line_total": float(lt)})
@@ -3177,8 +3186,8 @@ def recalculate_takeoff_from_vr_draft(
             if qty <= 0:
                 continue
             spec = DEFAULT_EDITABLE_TRADE_RATES_AUD.get(rk) or {}
-            rate = float(overrides.get(rk, spec.get("rate") or 0.0))
-            if rate <= 0:
+            rate = float(overrides.get(rk, starting_rate(spec)))
+            if rate <= 0 and current().code == "AU":
                 continue
             lt = _m(Decimal(str(round(qty, 4))) * Decimal(str(round(rate, 2))))
             sub_dec += lt
@@ -3206,6 +3215,7 @@ def recalculate_takeoff_from_vr_draft(
         "priced_on_assumed_wall_height_mm": ASSUMED_3D_WALL_HEIGHT_MM if on_assumed_walls else None,
         "subtotal_ex_gst": float(sub_dec),
         "margin_amount": float(margin_amt),
+        "gst_pct": g_pct,
         "gst_amount": float(gst_amt),
         "grand_total_inc_gst": float(grand),
         "delta_ex_gst": round(float(sub_dec) - base_ex, 2),

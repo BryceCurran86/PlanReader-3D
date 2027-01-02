@@ -24,6 +24,7 @@ import {captureAlternative,restoreAlternative} from "./vrDesignReview";
 import type {DesignAlternative} from "./vrDesignReview";
 import { ConstructionView, ConstructionLayerPanel, StandardsPanel } from "./ConstructionView";
 import { AU_WIND_CLASSES, type AuWindClass } from "./auFramingVisual";
+import { REGIONS, inAustralia, locale, localLines, region, sayDrawing, sayPage, setRegion } from "./region";
 import { evaluateAuBuildingCompliance } from "./auStandardsCompliance";
 import {
   AU_HOUSE_TEMPLATES,
@@ -38,6 +39,7 @@ import {
 import { QUALITY_PRESETS, detectRecommendedQualityTier, type QualityTier } from "./vrPerfEngine";
 import { buildDimensionedFloorPlanSvg } from "./floorPlanSvgExporter";
 import { MissingPagesPanel } from "./MissingPagesPanel";
+import {inWords,planShare} from "./planShare.ts";
 import { LightsPanel } from "./LightsPanel";
 import {ArchitecturalPlan} from "./ArchitecturalPlanPanel";
 import {SLAB_KINDS,SLAB_FINISHES,SLAB_SHAPES,SLAB_SHAPE_LABELS,slabArea,slabVolume,slabCorners,slabFromCorners,editSlabCorner,addIndependentSlab} from "./independentSlabs";
@@ -200,6 +202,7 @@ export function App() {
   const [lastToolbox,setLastToolbox]=useState<ToolboxId>("walls");
   // Other parts of the app open a panel; the toolbox shown always agrees with it.
   const toolbox:ToolboxId=panel==="items"?"items":panel==="review"?"check":panel==="plan"?"file":panel==="settings"?(lastToolbox==="framing"?"framing":"view"):["items","check","file","framing","view"].includes(lastToolbox)?"walls":lastToolbox;
+  const share=planShare((manifest as {readFromPlan?:unknown}|null)?.readFromPlan);
   const inBox=(...ids:ToolboxId[])=>({"data-group":ids.join(" "),hidden:!ids.includes(toolbox)});
   const [findOpen,setFindOpen]=useState(false);
   const [headView,setHeadView]=useState(true);
@@ -297,8 +300,10 @@ export function App() {
     gst_amount: number;
     grand_total_inc_gst: number;
     delta_inc_gst: number;
+    tax_percent: number;
     lines: Array<{ trade?: string; rate_key?: string; quantity?: number; unit?: string; unit_rate?: number; line_total?: number }>;
   } | null>(null);
+  const [, redraw] = useState(0);
   const [costDrawerOpen, setCostDrawerOpen] = useState(false);
   const [inspection, setInspection] = useState<InspectionSettings>({ ...DEFAULT_INSPECTION });
   const [sourceSheet, setSourceSheet] = useState("");
@@ -386,6 +391,7 @@ export function App() {
       setError(result.message);
       return;
     }
+    setRegion((result as { region?: unknown }).region ?? localStorage.getItem("planreader-country"));
     latestManifest.current = result;
     setManifest(result);
     setSlabStore(null);
@@ -571,7 +577,7 @@ export function App() {
       setUnsavedEdits(true);
       try {
         localStorage.setItem(key, JSON.stringify({
-          savedAt: new Date().toLocaleTimeString("en-AU", { hour: "2-digit", minute: "2-digit" }),
+          savedAt: new Date().toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" }),
           walls: buildState.walls,
           ceilings: buildState.ceilings,
         }));
@@ -1326,9 +1332,10 @@ export function App() {
   }
   /** Show on the ground where the X or Y box being typed in points to. */
   function markField(target: EventTarget | null) {
-    const field = target instanceof HTMLInputElement && target.dataset.axis ? target : null;
+    const box = target instanceof HTMLInputElement && target.parentElement?.className === "length-input" ? target.parentElement.firstElementChild : target;
+    const field = box instanceof HTMLInputElement && box.dataset.axis ? box : null;
     if (!field) { setMarker(null); return; }
-    const home = field.closest("[data-point]") ?? field.parentElement!, read = (axis: string) => {
+    const home = field.closest("[data-point]") ?? field.closest("label") ?? field.parentElement!, read = (axis: string) => {
       const f = field.dataset.axis === axis ? field : home.querySelector<HTMLInputElement>(`input[data-axis="${axis}"]`), n = f ? f.valueAsNumber : NaN;
       return Number.isFinite(n) ? n / (f!.dataset.unit === "mm" ? 1000 : 1) : undefined;
     };
@@ -1458,7 +1465,7 @@ export function App() {
     if (activeAddedWallSketch) drafts.push(activeAddedWallSketch);
     return currentItemPlacements(catalogue.draft.items, manifest, drafts, isDemo, buildState.ceilings);
   }, [manifest, catalogue?.draft.items, activeBatchSketches, buildState.walls, buildState.ceilings, activeAddedWallSketch, isDemo]);
-  const auCompliance = useMemo(() => manifest ? evaluateAuBuildingCompliance({
+  const auCompliance = useMemo(() => manifest && inAustralia() ? evaluateAuBuildingCompliance({
     walls: buildState.walls,
     ceilings: buildState.ceilings,
     items: placedItems,
@@ -1663,6 +1670,7 @@ export function App() {
         gst_amount?: number;
         grand_total_inc_gst?: number;
         delta_inc_gst?: number;
+        gst_pct?: number;
         priced_on_assumed_wall_height_mm?: number | null;
         lines?: Array<{ trade?: string; rate_key?: string; quantity?: number; unit?: string; unit_rate?: number; line_total?: number }>;
       };
@@ -1674,7 +1682,8 @@ export function App() {
         gst_amount: Number(d.gst_amount ?? 0),
         grand_total_inc_gst: tot,
         delta_inc_gst: del,
-        lines: Array.isArray(d.lines) ? d.lines : [],
+        lines: Array.isArray(d.lines) ? localLines(d.lines) : [],
+        tax_percent: Number(d.gst_pct ?? region().taxPercent),
       });
       const deltaStr = Math.abs(del) >= 0.01 ? ` (${sign}$${del.toLocaleString("en-AU", { minimumFractionDigits: 2, maximumFractionDigits: 2 })})` : "";
       setLiveQuoteSync(`Live Quote: $${tot.toLocaleString("en-AU", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} inc GST${deltaStr}${d.priced_on_assumed_wall_height_mm ? ` · walls assumed ${d.priced_on_assumed_wall_height_mm.toLocaleString("en-AU")} mm` : ""}`);
@@ -1704,7 +1713,7 @@ export function App() {
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const d = await res.json() as { revision_id?: string };
       setLiveQuoteSync(`Saved revision ${d.revision_id ?? "ok"}`);
-      setSavedRevisionAt(new Date().toLocaleTimeString("en-AU", { hour: "2-digit", minute: "2-digit" }));
+      setSavedRevisionAt(new Date().toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" }));
       setUnsavedEdits(false);
       setAutosaveRecovery(null);
       try { localStorage.removeItem(`planreader-vr-autosave:${manifest.scope.workspaceId || scopeKey(manifest)}`); } catch {}
@@ -1728,7 +1737,7 @@ export function App() {
       floorFinish: c.previewFloorFinish ?? "Standard",
       junction: c.junction ?? "cove",
     }));
-    const html = buildCommercialProposalHtml({
+    const html = sayPage(buildCommercialProposalHtml({
       builderName: builderName.trim() || "PlanReader Builder",
       builderAbn: builderAbn.trim() || undefined,
       clientName: clientNameInput.trim() || "Valued Client",
@@ -1747,8 +1756,9 @@ export function App() {
       grandTotalIncGst: liveQuoteData?.grand_total_inc_gst ?? 0,
       deltaIncGst: liveQuoteData?.delta_inc_gst ?? 0,
       lines: liveQuoteData?.lines ?? [],
+      taxPercent: liveQuoteData?.tax_percent,
       rooms,
-    });
+    }));
     const win = window.open("", "_blank", "noopener,noreferrer");
     if (win) {
       win.document.write(html);
@@ -1957,6 +1967,7 @@ export function App() {
       liveQuoteData.subtotal_ex_gst,
       liveQuoteData.gst_amount,
       liveQuoteData.grand_total_inc_gst,
+      liveQuoteData.tax_percent,
     );
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
     const url = URL.createObjectURL(blob);
@@ -2008,7 +2019,7 @@ export function App() {
 
   function export2dFloorPlanSvg() {
     if (!manifest || !buildLevel) return;
-    const svg = buildDimensionedFloorPlanSvg({
+    const svg = sayDrawing(buildDimensionedFloorPlanSvg({
       projectName: manifest.scope.projectId || "PlanReader 3D",
       levelLabel: buildLevel,
       walls: buildState.walls,
@@ -2016,7 +2027,7 @@ export function App() {
       levelId: buildLevel,
       scopeKey: scopeKey(manifest),
       siteBounds: displayedSite.bounds,
-    });
+    }));
     const blob = new Blob([svg], { type: "image/svg+xml;charset=utf-8" });
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
@@ -2040,7 +2051,7 @@ export function App() {
       ctx.drawImage(canvas, 0, 0);
       ctx.fillStyle = "#f8fafc";
       ctx.font = "600 15px Segoe UI, sans-serif";
-      const title = `${manifest?.scope.projectId ?? "PlanReader 3D"} · ${buildState.walls.length} walls · ${new Date().toLocaleDateString("en-AU")}`;
+      const title = `${manifest?.scope.projectId ?? "PlanReader 3D"} · ${buildState.walls.length} walls · ${new Date().toLocaleDateString(locale())}`;
       ctx.fillText(title, 16, canvas.height + 28);
       const a = document.createElement("a");
       a.href = out.toDataURL("image/png");
@@ -2199,13 +2210,13 @@ export function App() {
         <div className="live-cost-drawer-head">
           <div>
             <strong>Client Proposal PDF &amp; Sign-Off</strong>
-            <span className="muted"> · Generate a branded A4 PDF proposal with live 3D render, room schedule, 17-trade AUD estimate &amp; GST, and record client sign-off.</span>
+            <span className="muted"> · Generate a branded PDF proposal with live 3D render, room schedule, 17-trade AUD estimate &amp; GST, and record client sign-off.</span>
           </div>
           <button type="button" onClick={() => setProposalDrawerOpen(false)}>Close ✕</button>
         </div>
         <div className="quick-preset-row" style={{ marginTop: "8px", flexWrap: "wrap", gap: "8px", alignItems: "flex-end" }}>
           <label>Builder Name<input type="text" value={builderName} onChange={e => setBuilderName(e.currentTarget.value)} style={{ width: "160px" }} /></label>
-          <label>ABN<input type="text" placeholder="12 345 678 901" value={builderAbn} onChange={e => setBuilderAbn(e.currentTarget.value)} style={{ width: "130px" }} /></label>
+          <label>ABN<input type="text" placeholder={inAustralia() ? "12 345 678 901" : ""} value={builderAbn} onChange={e => setBuilderAbn(e.currentTarget.value)} style={{ width: "130px" }} /></label>
           <label>Client Name<input type="text" placeholder="e.g. Jane &amp; John Smith" value={clientNameInput} onChange={e => setClientNameInput(e.currentTarget.value)} style={{ width: "160px" }} /></label>
           <label>Client Email<input type="email" placeholder="client@email.com" value={clientEmailInput} onChange={e => setClientEmailInput(e.currentTarget.value)} style={{ width: "170px" }} /></label>
           <label>Proposal Notes<input type="text" placeholder="Raked ceilings, square set, etc." value={proposalNotes} onChange={e => setProposalNotes(e.currentTarget.value)} style={{ width: "220px" }} /></label>
@@ -2284,7 +2295,7 @@ export function App() {
           </div>
           <div className="live-cost-drawer-totals">
             <span>Ex GST: <strong>${liveQuoteData.subtotal_ex_gst.toLocaleString("en-AU", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong></span>
-            <span>GST (10%): <strong>${liveQuoteData.gst_amount.toLocaleString("en-AU", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong></span>
+            <span>GST ({liveQuoteData.tax_percent}%): <strong>${liveQuoteData.gst_amount.toLocaleString("en-AU", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong></span>
             <span className="grand-pill">Inc GST: <strong>${liveQuoteData.grand_total_inc_gst.toLocaleString("en-AU", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong></span>
             <button type="button" onClick={exportTradeBoqCsv}>Export CSV BOQ</button>
             <button type="button" onClick={() => { setCostDrawerOpen(false); setProposalDrawerOpen(true); }}>Proposal PDF</button>
@@ -2341,7 +2352,7 @@ export function App() {
                     style={{ display: "inline-flex", alignItems: "center", gap: "5px", padding: "3px 7px", fontSize: "11px" }}
                   >
                     <span style={{ width: "12px", height: "12px", borderRadius: "3px", background: s.hex, border: "1px solid rgba(255,255,255,0.45)", display: "inline-block" }} />
-                    {s.label}{s.deltaAud > 0 ? ` (+$${s.deltaAud})` : ""}
+                    {s.label}{s.deltaAud > 0 && inAustralia() ? ` (+$${s.deltaAud})` : ""}
                   </button>
                 ))}
               </div>
@@ -2731,9 +2742,11 @@ export function App() {
               <div><span>Needs review</span><strong>{reviewCount}</strong></div>
               {authenticatedSource && <div><span>Source SHA</span><code title={manifest.scope.sourceSha256}>{manifest.scope.sourceSha256.slice(0, 14)}…</code></div>}
             </div> : <p className="muted">Open a workspace from PlanReader or inspect a scene saved as JSON.</p>}
+            {share && <details className="plan-share"><summary>{share.plan}% of this house came from the plan</summary><dl>{share.parts.map(p => <div key={p.part}><dt>{p.part}</dt><dd>{inWords(p)}</dd></div>)}</dl><p className="muted">All up: {inWords(share)}.</p></details>}
             {manifest && !isDemo && <button type="button" onClick={() => void openSyntheticDemo()}>Open example</button>}
             {manifest && <button type="button" onClick={() => startBlankBlock()}>New blank block (from scratch)</button>}
             {manifest&&!isStarter&&<button type="button" onClick={()=>finishLoad(startLoad(),starterManifest(),"starter")}>New starter house</button>}
+            {!(manifest as { region?: unknown } | null)?.region&&!authenticatedSource&&<label>Country for practice houses<select value={region().code} onChange={e=>{localStorage.setItem("planreader-country",e.currentTarget.value);setRegion(e.currentTarget.value);redraw(n=>n+1);}}>{REGIONS.map(r=><option key={r.code} value={r.code}>{r.name}</option>)}</select></label>}
           </div>
           {manifest && <div className="section-block">
             <PlanRevisionHistory key={manifest.scope.workspaceId + manifest.scope.snapshotId}
@@ -2773,10 +2786,10 @@ export function App() {
             {(()=>{const m=measureLaserSegment(laserA,laserB);return <>
               <p><strong>{m.distanceM.toFixed(3)} m</strong> ({m.distanceMm} mm) · Horiz {m.horizontalM.toFixed(2)} m · Vert {m.verticalM.toFixed(2)} m · Slope {m.slopeDeg}°</p>
               <div className="quick-preset-row">
-                {(["X","Y","Z"] as const).map((ax,i)=><label key={"a"+ax}>A {ax}<input type="number" step="0.1" key={laserA[i]} defaultValue={laserA[i]} onBlur={e=>{const n=e.currentTarget.valueAsNumber;if(Number.isFinite(n))setLaserA(p=>p.map((v,j)=>j===i?n:v) as [number,number,number]);}}/></label>)}
+                {(["X","Y","Z"] as const).map((ax,i)=><label key={"a"+ax}>A {ax}<input type="number" data-unit="m" step="0.1" key={laserA[i]} defaultValue={laserA[i]} onBlur={e=>{const n=e.currentTarget.valueAsNumber;if(Number.isFinite(n))setLaserA(p=>p.map((v,j)=>j===i?n:v) as [number,number,number]);}}/></label>)}
               </div>
               <div className="quick-preset-row">
-                {(["X","Y","Z"] as const).map((ax,i)=><label key={"b"+ax}>B {ax}<input type="number" step="0.1" key={laserB[i]} defaultValue={laserB[i]} onBlur={e=>{const n=e.currentTarget.valueAsNumber;if(Number.isFinite(n))setLaserB(p=>p.map((v,j)=>j===i?n:v) as [number,number,number]);}}/></label>)}
+                {(["X","Y","Z"] as const).map((ax,i)=><label key={"b"+ax}>B {ax}<input type="number" data-unit="m" step="0.1" key={laserB[i]} defaultValue={laserB[i]} onBlur={e=>{const n=e.currentTarget.valueAsNumber;if(Number.isFinite(n))setLaserB(p=>p.map((v,j)=>j===i?n:v) as [number,number,number]);}}/></label>)}
               </div>
             </>;})()}
           </details>
@@ -2861,7 +2874,7 @@ export function App() {
             <label>Fence colour<input type="color" value={displayedSite.fence.color} onChange={e=>editDisplayedFence({...displayedSite.fence,color:e.currentTarget.value})}/></label>
             {displayedSite.bounds&&<><p>{fenceLayout(displayedSite.bounds,displayedSite.fence).fenceM.toFixed(2)} m net fencing · {fenceLayout(displayedSite.bounds,displayedSite.fence).gateCount} gates · {fenceLayout(displayedSite.bounds,displayedSite.fence).unresolved} unresolved gate positions.</p>
             {displayedSite.source==="fallback"&&<button type="button" onClick={()=>editSite(displayedSite.bounds,displayedSite.fence)}>Make current fence manually editable</button>}
-            {siteBounds&&!siteBounds.evidence&&<details><summary>Edit individual fence corners (metres)</summary>{siteCorners(siteBounds).map((v,i)=><fieldset key={i} data-point><legend>Corner {i+1}</legend>{([0,1] as const).map(k=><label key={k}>{k===0?"X":"Y"}<input type="number" data-axis={k===0?"x":"y"} step=".05" key={v[k]} defaultValue={v[k]} onBlur={e=>{const q:[number,number]=[...v];q[k]=e.currentTarget.valueAsNumber;const b=moveFenceVertex(siteBounds,i,q);if(b)editSite(b);else setToolMessage("Invalid or intersecting fence corner.");}}/></label>)}</fieldset>)}</details>}
+            {siteBounds&&!siteBounds.evidence&&<details><summary>Edit individual fence corners (metres)</summary>{siteCorners(siteBounds).map((v,i)=><fieldset key={i} data-point><legend>Corner {i+1}</legend>{([0,1] as const).map(k=><label key={k}>{k===0?"X":"Y"}<input type="number" data-unit="m" data-axis={k===0?"x":"y"} step=".05" key={v[k]} defaultValue={v[k]} onBlur={e=>{const q:[number,number]=[...v];q[k]=e.currentTarget.valueAsNumber;const b=moveFenceVertex(siteBounds,i,q);if(b)editSite(b);else setToolMessage("Invalid or intersecting fence corner.");}}/></label>)}</fieldset>)}</details>}
             {displayedSite.source!=="fallback"&&<details><summary>Gate placement</summary><button type="button" onClick={()=>editDisplayedFence({...displayedSite.fence,gates:[...(displayedSite.fence.gates??[]),{edge:0,center:.5,widthM:1}]})}>Add gate</button>{(displayedSite.fence.gates??[]).map((g,i)=>{const edit=(patch:Partial<typeof g>)=>editDisplayedFence({...displayedSite.fence,gates:displayedSite.fence.gates!.map((v,j)=>j===i?{...v,...patch}:v)});return <fieldset key={i}><legend>Gate {i+1}</legend><label>Fence edge<select value={g.edge} onChange={e=>edit({edge:Number(e.currentTarget.value)})}>{siteCorners(displayedSite.bounds!).map((_,j)=><option key={j} value={j}>{j+1}</option>)}</select></label><label>Position (0–1)<input type="number" min=".01" max=".99" step=".01" key={g.center} defaultValue={g.center} onBlur={e=>edit({center:e.currentTarget.valueAsNumber})}/></label><label>Width (m)<input type="number" min=".6" max="6" step=".05" key={g.widthM} defaultValue={g.widthM} onBlur={e=>edit({widthM:e.currentTarget.valueAsNumber})}/></label><button type="button" onClick={()=>editDisplayedFence({...displayedSite.fence,gates:displayedSite.fence.gates!.filter((_,j)=>j!==i)})}>Remove gate</button></fieldset>;})}</details>}</>}
           </details>
 
