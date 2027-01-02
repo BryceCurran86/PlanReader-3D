@@ -350,6 +350,94 @@ def _money_by_trade(costing: dict[str, Any]) -> dict[str, float]:
     return out
 
 
+def publish_vr_handoff_to_jobhub_db(
+    job_record: Mapping[str, Any],
+    *,
+    database_url: str | None = None,
+) -> bool:
+    """Persist a VR Studio publish-jobhub record into the shared JobHub PostgreSQL queue when configured."""
+    url = str(database_url if database_url is not None else (os.environ.get("JOBHUB_DATABASE_URL") or os.environ.get("DATABASE_URL") or "")).strip()
+    if not url.startswith(("postgres://", "postgresql://")):
+        return False
+    org_raw = job_record.get("organization_id")
+    if org_raw is None or not str(org_raw).strip().isdigit():
+        return False
+    org_id = int(str(org_raw).strip())
+    job_code = str(job_record.get("job_id") or "").strip()
+    if not job_code:
+        return False
+    import psycopg2
+
+    payload_json = json.dumps(dict(job_record), ensure_ascii=False)
+    conn = psycopg2.connect(url, connect_timeout=int(os.environ.get("PGCONNECT_TIMEOUT", "10") or "10"), sslmode="require")
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS planreader_vr_handoffs (
+                    id SERIAL PRIMARY KEY,
+                    job_code TEXT NOT NULL,
+                    organization_id INTEGER NOT NULL,
+                    workspace TEXT,
+                    client_name TEXT,
+                    builder_name TEXT,
+                    approval_id TEXT,
+                    walls INTEGER DEFAULT 0,
+                    rooms INTEGER DEFAULT 0,
+                    subtotal_ex_gst DOUBLE PRECISION DEFAULT 0,
+                    gst_amount DOUBLE PRECISION DEFAULT 0,
+                    grand_total_inc_gst DOUBLE PRECISION DEFAULT 0,
+                    payload_json TEXT NOT NULL,
+                    published_at TEXT NOT NULL,
+                    imported_job_id INTEGER,
+                    imported_at TEXT,
+                    UNIQUE(organization_id, job_code)
+                )
+                """
+            )
+            cur.execute(
+                """
+                INSERT INTO planreader_vr_handoffs (
+                    job_code, organization_id, workspace, client_name, builder_name,
+                    approval_id, walls, rooms, subtotal_ex_gst, gst_amount,
+                    grand_total_inc_gst, payload_json, published_at
+                )
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                ON CONFLICT (organization_id, job_code) DO UPDATE SET
+                    workspace = EXCLUDED.workspace,
+                    client_name = EXCLUDED.client_name,
+                    builder_name = EXCLUDED.builder_name,
+                    approval_id = EXCLUDED.approval_id,
+                    walls = EXCLUDED.walls,
+                    rooms = EXCLUDED.rooms,
+                    subtotal_ex_gst = EXCLUDED.subtotal_ex_gst,
+                    gst_amount = EXCLUDED.gst_amount,
+                    grand_total_inc_gst = EXCLUDED.grand_total_inc_gst,
+                    payload_json = EXCLUDED.payload_json,
+                    published_at = EXCLUDED.published_at
+                """,
+                (
+                    job_code,
+                    org_id,
+                    str(job_record.get("workspace") or ""),
+                    str(job_record.get("client_name") or ""),
+                    str(job_record.get("builder_name") or ""),
+                    str(job_record.get("approval_id") or ""),
+                    int(job_record.get("walls") or 0),
+                    int(job_record.get("rooms") or 0),
+                    float(job_record.get("subtotal_ex_gst") or 0.0),
+                    float(job_record.get("gst_amount") or 0.0),
+                    float(job_record.get("grand_total_inc_gst") or 0.0),
+                    payload_json,
+                    str(job_record.get("published_at") or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())),
+                ),
+            )
+        conn.commit()
+        return True
+    finally:
+        conn.close()
+
+
 def _discover_workspace_dir(ws: str, extra_roots: tuple[Path, ...] = ()) -> Optional[Path]:
     slug = "".join(ch for ch in str(ws).lower().strip() if ch.isalnum() or ch in ("-", "_"))
     if not slug:
@@ -922,10 +1010,18 @@ def create_vr_handler(
                         "grand_total_inc_gst": float(recalc.get("grand_total_inc_gst") or 0.0),
                         "trades": list(recalc.get("lines") or []),
                     }
+                    # The database first: if it cannot be reached, say so, or the builder thinks the house was sent.
+                    try:
+                        synced = publish_vr_handoff_to_jobhub_db(job_record)
+                    except Exception as exc:
+                        print(f"[VR-SUITE] JobHub handoff failed: {type(exc).__name__}", flush=True)
+                        self._send_json(503, {"error": "JobHub could not be reached, so nothing was sent. Try again in a minute."})
+                        return
                     jh_dir = VR_WORKSPACES_ROOT.parent / "jobhub_handoffs"
                     jh_dir.mkdir(parents=True, exist_ok=True)
                     with (jh_dir / "jobs.jsonl").open("a", encoding="utf-8") as fh:
                         fh.write(json.dumps(job_record, ensure_ascii=False) + "\n")
+                    job_record["db_synced"] = synced
                     self._send_json(200, job_record)
                 except Exception as exc:
                     self._send_json(400, {"error": str(exc)})
