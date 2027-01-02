@@ -231,7 +231,7 @@ PARTS = (("outline", "Outside walls", 20), ("rooms", "Rooms and inside walls", 1
          ("pitch", "Roof slope", 5), ("eaves", "Eaves width", 5))
 SOURCES = ("plan", "you", "standard", "missing")
 ROOMS_COVER_AT_LEAST = 0.85                  # the rest of a floor is the thickness of its walls
-_NOT_DOORWAYS = ("cupboard_door", "no_leaf_drawn", "pivot_screen", "small_part_open_leaf", "shower_screen", "opening_already_read", "curve_of_a_wall", "gate", "mark_of_an_angle")
+_NOT_DOORWAYS = ("cupboard_door", "no_leaf_drawn", "pivot_screen", "small_part_open_leaf", "shower_screen", "opening_already_read", "curve_of_a_wall", "gate", "mark_of_an_angle", "a_whole_circle")
 
 
 def _split(found: Sequence[str]) -> Optional[dict[str, float]]:

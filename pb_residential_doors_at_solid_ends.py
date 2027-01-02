@@ -214,15 +214,27 @@ def _on_the_arc(c: Sequence[float], ends: Sequence[Sequence[float]], share: floa
     return Point(c[0] + r * math.cos(at), c[1] + r * math.sin(at))
 
 
+def _whole_circle(c: Sequence[float], ends: Sequence[Sequence[float]], r: float, strokes: Any, tree: Any) -> bool:
+    """Whether the curve carries on round its centre past both ends: a pot plant, a round table, a light. No door does."""
+    a0, a1 = (math.atan2(e[1] - c[1], e[0] - c[0]) for e in ends)
+    turn = (a1 - a0 + math.pi) % (2 * math.pi) - math.pi
+    rest = math.copysign(2 * math.pi, turn) - turn
+    at = [Point(c[0] + r * math.cos(a1 + rest * k / 13.0), c[1] + r * math.sin(a1 + rest * k / 13.0)) for k in range(1, 13)]
+    return sum(any(strokes[int(i)].distance(p) <= 0.05 * r for i in tree.query(p.buffer(0.05 * r))) for p in at) >= 9
+
+
 def swings_accounted_for(abstained: Sequence[Mapping[str, Any]], openings: Sequence[Mapping[str, Any]], drawings: Sequence[Mapping[str, Any]],
                          words: Sequence[Sequence[Any]], mm_per_pt: float) -> list[dict[str, Any]]:
     """The swings left over, with those told apart that are no missed door: one at an opening already read, a wall's own rounded corner, a gate, an angle's mark."""
+    from pb_residential_swing_door_arcs import path_chains as curves_drawn
     from pb_residential_wall_segments import _solid_shapes
 
     if not mm_per_pt or not abstained:
         return [dict(x) for x in abstained]
     shapes = _solid_shapes(drawings, mm_per_pt)
     tree = STRtree(shapes) if shapes else None
+    strokes = [LineString(pts) for _i, pts in curves_drawn(drawings) if len(pts) > 1]
+    circles = STRtree(strokes) if strokes else None
     said = [(str(w[4]).strip().upper(), ((float(w[0]) + float(w[2])) / 2.0, (float(w[1]) + float(w[3])) / 2.0)) for w in words]
     # a gap with nothing read in it has not had its door read
     boxes = [[float(v) for v in o["bounds_pdf_pts"]] for o in openings if o.get("bounds_pdf_pts") and o.get("axis") != "angled" and o.get("opening_category") != "open_passage"]
@@ -247,6 +259,8 @@ def swings_accounted_for(abstained: Sequence[Mapping[str, Any]], openings: Seque
                 at = [_on_the_arc(c, ends, s, r + way * 45.0 / mm_per_pt) for s in (0.2, 0.35, 0.5, 0.65, 0.8)]
                 if sum(any(shapes[int(i)].contains(p) for i in tree.query(p)) for p in at) >= 4:
                     return "curve_of_a_wall"
+        if circles is not None and _whole_circle(c, ends, r, strokes, circles):
+            return "a_whole_circle"
         mid = _on_the_arc(c, ends, 0.5, 0.6 * r)
         for t, at in said:
             if GATE_RE.match(t) and math.dist(at, (mid.x, mid.y)) <= 1.1 * r:
@@ -259,6 +273,6 @@ def swings_accounted_for(abstained: Sequence[Mapping[str, Any]], openings: Seque
             and (found := why(x)) else dict(x) for x in abstained]
 
 
-NOT_MISSED = ("opening_already_read", "curve_of_a_wall", "gate", "mark_of_an_angle")
+NOT_MISSED = ("opening_already_read", "curve_of_a_wall", "gate", "mark_of_an_angle", "a_whole_circle")
 
 __all__ = ["NOT_MISSED", "doors_at_solid_ends", "doors_beside_their_side_window", "panels_at_solid_ends", "swings_accounted_for"]

@@ -127,3 +127,12 @@ def test_a_swing_drawn_in_two_strokes_is_one_swing():
     (arc,) = found()
     assert abs(arc.radius_pt - 23.0) < 0.2 and abs(arc.sweep_deg - 90) < 2 and len(arc.paths) == 2
     assert not found(second_radius=27.0)
+
+
+def test_a_curve_that_goes_right_round_is_a_plant_not_a_door():
+    at = lambda d, r=23.0: [150 + r * math.cos(math.radians(d)), 150 + r * math.sin(math.radians(d))]
+    left = [{"centre_pdf_pts": [150, 150], "swing_ends_pdf_pts": [at(0), at(90)], "reason": "no_unique_wall_gap_for_closed_leaf"}]
+    for upto, reason in ((360, "a_whole_circle"), (100, left[0]["reason"])):
+        page = fitz.open().new_page(width=300, height=300)
+        page.draw_polyline([at(d) for d in range(0, upto + 1, 10)])
+        assert swings_accounted_for(left, [], page.get_drawings(), [], MM)[0]["reason"] == reason
