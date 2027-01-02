@@ -35,6 +35,8 @@ MIN_LIVING_SPACE_M2 = 4.5      # a king size mattress is 3.7 m2, and no bedroom 
 _LIVED_IN_RE = re.compile(r"\b(?:BED\s?(?:ROOM)?|MASTER|LIVING|LOUNGE|DINING|FAMILY|RUMPUS|MEALS|SITTING)\b(?!.*\b(?:ROBE|ENS|BATH|W\.?I\.?R)\b)", re.IGNORECASE)
 SKIN_MM = 150.0
 MAX_ROOM_M2 = 150.0
+MAX_GARAGE_M2 = 400.0                  # a garage for boats and trucks, with a garage door in its own wall
+_GARAGE_NAME_RE = re.compile(r"^(?:GARAGES?|WORKSHOP)\b(?!\s+(?:ENTRY|DOORS?|OVER|BELOW))", re.IGNORECASE)
 
 
 NOTE_ABOUT_A_ROOM_RE = re.compile(r"\b(?:WALLS?|TO|ABOVE|HIGH|FOR|CEILINGS?|SPECIFICATIONS?|SCHEDULES?|DETAILS?|LEGEND|NOTES?)\b", re.IGNORECASE)      # "BATH WALL TILES TO 1200 HIGH" and "STAIR SPECIFICATION" name no room
@@ -340,7 +342,7 @@ def wall_cells(drawings, openings, *, mm_per_pt: float, wall_stroke_pt: float, r
 
     A space narrower than a room counts when ``names`` prints a cupboard's name in it."""
     import shapely
-    from shapely.geometry import Point
+    from shapely.geometry import Point, box
     from shapely.ops import polygonize, unary_union
 
     from pb_residential_angled_walls import angled_faces
@@ -360,10 +362,13 @@ def wall_cells(drawings, openings, *, mm_per_pt: float, wall_stroke_pt: float, r
     half, m2 = MIN_ROOM_WIDTH_MM / 2.0 / mm_per_pt, (mm_per_pt / 1000.0) ** 2
     cupboards = [Point(x, y) for text, x, y in names if CUPBOARD_RE.match(text)]
     narrow = MIN_CUPBOARD_WIDTH_MM / 2.0 / mm_per_pt
+    garages = [Point(x, y) for text, x, y in names if _GARAGE_NAME_RE.match(text)]
+    bays = [box(*(float(v) for v in o["bounds_pdf_pts"])) for o in openings or () if o.get("opening_category") == "garage_door" and len(o.get("bounds_pdf_pts") or ()) == 4]
     return [c for c in spaces
             if MIN_ROOM_M2 <= c.area * m2 <= MAX_ROOM_M2 and not c.buffer(-half, join_style=2).is_empty
             or MIN_CUPBOARD_M2 <= c.area * m2 <= MAX_ROOM_M2 and any(c.contains(p) for p in cupboards)
-            and not c.buffer(-narrow, join_style=2).is_empty]
+            and not c.buffer(-narrow, join_style=2).is_empty
+            or MAX_ROOM_M2 < c.area * m2 <= MAX_GARAGE_M2 and any(c.contains(p) for p in garages) and any(c.distance(b) * mm_per_pt <= SOLID_TOUCH_MM for b in bays)]
 
 
 def named_rooms_left_inside(outer_wall, regions, names, drawings, openings, *, mm_per_pt: float, wall_stroke_pt: float, finishes=()) -> list[dict[str, Any]]:

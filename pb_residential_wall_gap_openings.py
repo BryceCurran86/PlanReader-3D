@@ -2593,6 +2593,11 @@ def detect_drawn_plan_openings(
         others = doors_beside_their_side_window(others, loose, drawings, mm_per_pt=mm_per_pt)
         placed = [o["hinge_pdf_pts"][0] for o in others if o.get("evidence_basis") == "a_door_and_its_side_window_in_one_gap" and o.get("hinge_pdf_pts")]
         abstained = [x for x in abstained if not any(math.dist(h, x["centre_pdf_pts"]) < 0.01 for h in placed)]
+    if mm_per_pt and angled_walls:
+        from pb_residential_garage_doors import garage_bays
+
+        others += [g for g in garage_bays(drawings, [*words, *tag_words], mm_per_pt=mm_per_pt, taken=[*(doors.get("openings") or ()), *others])
+                   if _centre_inside(g["bounds_pdf_pts"], region_of_interest, MAX_WALL_MM / mm_per_pt)]
     for k, g in enumerate(others, 1):
         g["opening_id"] = f"gap-opening-{k:03d}"
     openings = list(doors.get("openings") or ()) + others

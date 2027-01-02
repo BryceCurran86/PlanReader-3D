@@ -2474,6 +2474,11 @@ def trace_outlined_vector_floor_plan(
         exterior_wall_envelope = wall_out_to_its_brick(exterior_wall_envelope, drw, printed_sizes, mm_per_pt=mm_per_pt)
         from pb_residential_wall_envelope import not_round_a_stair_alone
         exterior_wall_envelope = not_round_a_stair_alone(exterior_wall_envelope, regions)
+        from pb_residential_garage_doors import without_the_garage_below
+        own = without_the_garage_below(drawn_openings.get("openings") or (), exterior_wall_envelope, names_printed, native_words, mm_per_pt=mm_per_pt)
+        if len(own) < len(drawn_openings.get("openings") or ()):
+            from collections import Counter
+            drawn_openings = dict(drawn_openings, openings=own, counts_by_category=dict(sorted(Counter(o["opening_category"] for o in own).items())))
         # windows and doors named with their sizes on the dimension lines, whatever way they are drawn in the wall
         from pb_residential_dimension_line_openings import openings_named_on_dimension_lines
         named_there = openings_named_on_dimension_lines(figures, drw, exterior_wall_envelope, drawn_openings.get("openings") or (), mm_per_pt=mm_per_pt)
