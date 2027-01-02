@@ -2552,10 +2552,10 @@ def trace_outlined_vector_floor_plan(
         regions = decks_read_with_a_lobby(decks_without_their_gardens(regions, drw, mm_per_pt=mm_per_pt), native_words or ocr_words or ())
         regions = decks_by_their_own_paving(regions, drw, names_printed, drawn_openings.get("openings") or (), mm_per_pt=mm_per_pt)
         exterior_wall_envelope = outline_round_its_lobbies(exterior_wall_envelope, regions, mm_per_pt=mm_per_pt)
-        from pb_overseas_rooms import openings_not_through_walls, rooms_between_their_walls
+        from pb_overseas_rooms import names_in_drawn_lettering, openings_not_through_walls, rooms_between_their_walls
         drawn_openings = dict(drawn_openings, openings=openings_not_through_walls(
             drawn_openings.get("openings") or (), drw, exterior_wall_envelope, mm_per_pt=mm_per_pt, region_of_interest=(bx0, by0, bx1, by1)))
-        regions = rooms_between_their_walls(regions, names_printed, drawn_openings["openings"], drw, exterior_wall_envelope,
+        regions = rooms_between_their_walls(regions, names_printed or names_in_drawn_lettering(room_anchors, all_tokens), drawn_openings["openings"], drw, exterior_wall_envelope,
                                             mm_per_pt=mm_per_pt, region_of_interest=(bx0, by0, bx1, by1))
         regions = corrected_rooms(regions, page_index, mm_per_pt)
         from pb_residential_garage_door_boxes import garage_doors_shown_raised

@@ -30,7 +30,7 @@ _NEW_ZEALAND = (
     (r"PLAY\s*ROOM", "RUMPUS"),
     (r"BED", "BEDROOM"), (r"EN-?S", "ENSUITE"), (r"W/?D|W'?ROBE|WARDROBES?", "ROBE"), (r"SEP(?:ARATE)?\.?\s*(?:WC|TOILET)", "WC"), (r"DRESSING(?:\s*ROOM)?", "WIR"),
 )
-_BY_COUNTRY = {"US": _NORTH_AMERICA, "CA": _NORTH_AMERICA, "GB": _UNITED_KINGDOM, "NZ": _NEW_ZEALAND}
+_BY_COUNTRY = {"US": _NORTH_AMERICA, "CA": ((r"WASHROOM", "BATHROOM"), *_NORTH_AMERICA), "GB": _UNITED_KINGDOM, "NZ": _NEW_ZEALAND}
 _COMPILED = {c: tuple((re.compile(rf"{was}", re.IGNORECASE), now) for was, now in rows + _EVERYWHERE) for c, rows in _BY_COUNTRY.items()}
 _NEW_OR_EXISTING_RE = re.compile(r"^\((?:N|E|R|NEW|EX(?:IST(?:ING)?)?\.?)\)\s*", re.IGNORECASE)          # how a renovation marks what is new, existing or remodelled
 _NUMBER_AFTER_RE = re.compile(r"\s*#?\s*(\d{1,2})$")

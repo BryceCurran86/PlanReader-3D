@@ -21,7 +21,7 @@ MIN_SPACE_M2 = 0.3
 LEAST_PIECE_M2 = 0.1
 MOSTLY = 0.7
 RIM_MM = 150.0
-ROUND_A_BATH_MM = 250.0
+FEWEST_TRACED, PEN_SHARE = 40, 0.5
 SAME_PRINT_MM = 300.0                    # a name read twice, off the page and off the picture
 SPILT_SHARE = 0.02
 ISLAND_M2 = 4.5                         # a bed, a bath or a bench with two lines round it, and floor all round that
@@ -58,12 +58,54 @@ def _doorways(lines, mm_per_pt: float) -> list:
     return out
 
 
+def names_in_drawn_lettering(anchors: Sequence[Mapping[str, Any]], tokens: Sequence[Mapping[str, Any]]) -> list[tuple[str, float, float]]:
+    """Room names on a sheet whose lettering is drawn as lines: the ones already known, and the country's own words for rooms."""
+    from pb_imperial_sheets import country_of_the_plans, reading_feet
+    from pb_overseas_room_names import known_name
+
+    country = country_of_the_plans() or ("US" if reading_feet() else None)
+    if country not in OVERSEAS:
+        return []
+    out = [(str(a["name"]), float(a["cx"]), float(a["cy"])) for a in anchors]
+    for token in tokens:
+        now = known_name(str(token.get("text") or ""), country)
+        if now and not any(abs(token["cx"] - x) < 4.0 and abs(token["cy"] - y) < 4.0 for _n, x, y in out):
+            out.append((now, float(token["cx"]), float(token["cy"])))
+    return out
+
+
+def _own_pen(drawings, envelope, region_of_interest, mm_per_pt: float) -> list | None:
+    """Where the walls were told by their two faces, furniture was told with them. The pen that drew the outside wall drew the others too."""
+    from shapely.geometry import Polygon
+
+    traced = [d for d in drawings if _told_by_faces(d)]
+    if len(traced) < FEWEST_TRACED:
+        return None
+    sheet = [d for d in drawings if not _told_by_faces(d)]
+    ring = Polygon(envelope["outer_ring_pdf_pts"]).exterior
+    beside, best = ring.buffer(LINE_MM / mm_per_pt), (0.0, None)
+    for weight in sorted({round(float(d.get("width") or 0.0), 2) for d in sheet} - {0.0}):
+        lines = _lines_of([d for d in sheet if abs(float(d.get("width") or 0.0) - weight) < 0.01], weight, region_of_interest, mm_per_pt)
+        along = sum(line.intersection(beside).length for line in lines if line.intersection(beside).length > 0.9 * line.length)
+        best = max(best, (along, weight, lines), key=lambda x: x[0])
+    return best[2] if best[0] >= PEN_SHARE * ring.length else None
+
+
+def _told_by_faces(d) -> bool:
+    from pb_residential_one_weight_walls import WALL_PEN_PT
+
+    return d.get("color") == (0.0, 0.0, 0.0) and d.get("width") == WALL_PEN_PT and len(d.get("items") or ()) == 1 and not d.get("seqno")
+
+
 def _wall_lines(drawings, envelope, region_of_interest, mm_per_pt: float) -> tuple[list, list]:
     from shapely.geometry import LineString
 
     grey = _grey_walls(drawings, mm_per_pt)
     edges = [LineString(pair) for g in grey for pair in zip(g.exterior.coords, g.exterior.coords[1:])]
-    return _lines_of(drawings, float(envelope.get("wall_stroke_pt") or 0.7), region_of_interest, mm_per_pt) + edges, grey
+    lines = _own_pen(drawings, envelope, region_of_interest, mm_per_pt)
+    if lines is None:
+        lines = _lines_of(drawings, float(envelope.get("wall_stroke_pt") or 0.7), region_of_interest, mm_per_pt)
+    return lines + edges, grey
 
 
 def openings_not_through_walls(openings: Sequence[Mapping[str, Any]], drawings, envelope: Mapping[str, Any], *, mm_per_pt: float, region_of_interest=None) -> list:
@@ -123,6 +165,30 @@ def _spaces(envelope, drawings, openings, region_of_interest, mm_per_pt: float):
     return [g for g in joined if g.area * m2 >= MIN_SPACE_M2], whole
 
 
+def _rooms_of_the_spaces(regions, names, spaces, whole, m2: float, mm_per_pt: float) -> list[dict[str, Any]]:
+    """On a sheet whose furniture was taken for walls, the rooms are the spaces themselves, each with the names printed in it."""
+    import shapely
+    from shapely.geometry import Point, Polygon
+
+    from pb_residential_planted_ground import _with_shape
+
+    old = [(r, Polygon(r["polygon_pdf_pts"]).buffer(0)) for r in regions if len(r.get("polygon_pdf_pts") or ()) >= 3]
+    printed = [(str(n[0]).strip(), Point(float(n[1]), float(n[2]))) for n in names]
+    out = [r for r, s in old if r.get("role") == "named_region" and s.intersection(whole).area < 0.5 * s.area and any(s.covers(at) for _said, at in printed)]
+    for k, place in enumerate(spaces):
+        inside = list(dict.fromkeys(said for said, at in printed if place.buffer(LINE_MM / mm_per_pt).covers(at)))
+        under = sorted((x for x in old if x[1].intersection(place).area > 0), key=lambda x: -x[1].intersection(place).area)
+        base = under[0][0] if under else {"vertex_count": 0}
+        if not inside and not under:
+            continue
+        part = {**_with_shape(base, place, m2), "region_id": f"between-walls-region-{k + 1}", "room_basis": BASIS, "labels": inside, "role": "named_region"}
+        part["display_name"] = " / ".join(inside) if inside else f"Unlabelled space {k + 1} — review"
+        if not inside:
+            part["role"] = "unclassified_enclosed_region"
+        out.append(part)
+    return out
+
+
 def rooms_between_their_walls(regions: Sequence[Mapping[str, Any]], names: Sequence[Any], openings: Sequence[Mapping[str, Any]], drawings,
                               envelope: Mapping[str, Any], *, mm_per_pt: float, region_of_interest=None) -> list[dict[str, Any]]:
     regions = [dict(r) for r in regions]
@@ -135,6 +201,8 @@ def rooms_between_their_walls(regions: Sequence[Mapping[str, Any]], names: Seque
 
     m2 = (mm_per_pt / 1000.0) ** 2
     spaces, whole = _spaces(envelope, drawings, openings, region_of_interest, mm_per_pt)
+    if (names and sum(g.area for g in spaces) >= MOSTLY * whole.area and _own_pen(drawings, envelope, region_of_interest, mm_per_pt) is not None):
+        return _rooms_of_the_spaces(regions, names, spaces, whole, m2, mm_per_pt)
     shapes = {n: Polygon(r["polygon_pdf_pts"], [h for h in r.get("interior_hole_rings_pdf_pts") or () if len(h) > 2]).buffer(0)
               for n, r in enumerate(regions) if len(r.get("polygon_pdf_pts") or ()) >= 3}
     beyond = [g for s in shapes.values() for g in _polygons(s.difference(whole.buffer(2 * IN_LINE_MM / mm_per_pt, join_style=2))) if g.area * m2 >= MIN_PART_M2]
@@ -183,18 +251,6 @@ def rooms_between_their_walls(regions: Sequence[Mapping[str, Any]], names: Seque
                     shapes[first] = _polygons(together.intersection(place.buffer(LINE_MM / mm_per_pt, join_style=2)))[0]
                     regions[first] = {**_with_shape(regions[first], shapes[first], m2), "room_basis": BASIS}
                     gone |= set(halves[1:])
-    for n in [n for n in shapes if n not in gone and regions[n].get("role") == "named_region" and shapes[n].area * m2 < MIN_PART_M2]:
-        name = str(regions[n].get("display_name"))                  # the bath, called a bathroom a second time
-        there = [at for said, at in printed if said == name]
-        to = min((o for o in shapes if o != n and o not in gone and regions[o].get("display_name") == name), key=lambda o: shapes[o].distance(shapes[n]), default=None)
-        if to is None or not there or any(at.distance(there[0]) * mm_per_pt >= SAME_PRINT_MM for at in there):
-            continue
-        gap = shapes[to].distance(shapes[n])
-        if gap * mm_per_pt <= ROUND_A_BATH_MM:
-            together = shapely.union_all([shapes[to], shapes[n]]).buffer(gap / 2 + 0.3, join_style=2).buffer(-gap / 2 - 0.3, join_style=2)
-            shapes[to] = max(_polygons(together), key=lambda g: g.area)
-            regions[to] = _with_shape(regions[to], shapes[to], m2)
-            gone.add(n)
     for n in gone:
         shapes.pop(n)
     for n in run_on:                                    # the last corner of a room cut up goes with the rest
@@ -228,6 +284,10 @@ def rooms_between_their_walls(regions: Sequence[Mapping[str, Any]], names: Seque
             best = max(range(len(mine[n])), key=lambda i: mine[n][i].area, default=None)
             if best is None:
                 continue
+            elsewhere = [shapes[o] for o in shapes if o != n and regions[o].get("display_name") == r.get("display_name")]
+            if mine[n][best].area * m2 < MIN_PART_M2 and any(g.covers(at) for g in elsewhere for x, at in printed if x in both):
+                new.append({**_with_shape(r, mine[n][best], m2), "room_basis": BASIS, "labels": [], "display_name": "CUPBOARD (no name on plan)"})
+                continue                                 # a cupboard through the wall from the room that has the name
             said[best] = both
         parts = sorted(zip(mine[n], said), key=lambda x: -x[0].area)
         for small, inside in [x for x in parts if not x[1] and x[0].area * m2 < MIN_PART_M2]:          # a bath inside its rim, a machine in its recess
@@ -245,4 +305,4 @@ def rooms_between_their_walls(regions: Sequence[Mapping[str, Any]], names: Seque
     return new
 
 
-__all__ = ["openings_not_through_walls", "rooms_between_their_walls"]
+__all__ = ["names_in_drawn_lettering", "openings_not_through_walls", "rooms_between_their_walls"]

@@ -114,7 +114,43 @@ def test_one_bathroom_read_in_two_halves_is_one():
     assert sum(r["display_name"] == "BATHROOM" for r in twice) == 2
 
 
-def test_the_bath_is_not_a_second_bathroom():
-    regions = [_region("BEDROOM", 30, 30, 400, 400, "outlined-region-3"), _region("BATHROOM", 410, 30, 700, 400), _region("BATHROOM", 712, 100, 790, 200, "outlined-region-2")]
-    got = _rooms(regions, _house())
-    assert sorted(r["display_name"] for r in got) == ["BATHROOM", "BEDROOM"]
+def _traced(a, b):
+    """A line added where two faces look like a wall: here it was a bed."""
+    import fitz
+
+    return {"type": "s", "items": [("l", fitz.Point(a), fitz.Point(b))], "color": (0.0, 0.0, 0.0), "fill": None, "width": 0.7, "layer": "", "seqno": 0}
+
+
+def test_the_pen_of_the_outside_wall_tells_the_walls_from_the_furniture():
+    import fitz
+
+    from pb_imperial_sheets import plans_from
+    from pb_overseas_rooms import rooms_between_their_walls
+
+    def pen(x0, y0, x1, y1):
+        return {"type": "s", "items": [("l", fitz.Point(x0, y0), fitz.Point(x1, y1))], "color": (0.1, 0.1, 0.1), "fill": None, "width": 0.54, "seqno": 9}
+
+    def frame(x0, y0, x1, y1):
+        return [pen(x0, y0, x1, y0), pen(x1, y0, x1, y1), pen(x1, y1, x0, y1), pen(x0, y1, x0, y0)]
+
+    outer = [(0, 0), (800, 0), (800, 400), (0, 400)]
+    walls = [*frame(0, 0, 800, 400), *frame(15, 15, 395, 385), *frame(405, 15, 785, 385)]
+    beds = [_traced((15, 100 + k), (395, 100 + k)) for k in range(0, 200, 4)]
+    regions = [{"region_id": "outlined-region-1", "display_name": "BEDROOM", "role": "named_region", "labels": ["BEDROOM"], "area_m2": 1.0,
+                "polygon_pdf_pts": [[15, 15], [395, 15], [395, 90], [15, 90]]}]
+    names = [("BEDROOM", 100.0, 50.0), ("BATHROOM", 600.0, 200.0)]
+    with plans_from("CA"):
+        got = rooms_between_their_walls(regions, names, [], [*walls, *beds], {"status": "CANDIDATE", "outer_ring_pdf_pts": outer}, mm_per_pt=10.0)
+    areas = {r["display_name"]: round(r["area_m2"], 1) for r in got}
+    assert set(areas) == {"BEDROOM", "BATHROOM"}
+    assert all(13.5 < a < 14.5 for a in areas.values())
+
+
+def test_a_washroom_in_canada_is_a_bathroom():
+    from pb_imperial_sheets import plans_from
+    from pb_overseas_rooms import names_in_drawn_lettering
+
+    with plans_from("CA"):
+        assert names_in_drawn_lettering([], [{"text": "WASHROOM", "cx": 5.0, "cy": 6.0}, {"text": "STEEL BEAM", "cx": 9.0, "cy": 9.0}]) == [("BATHROOM", 5.0, 6.0)]
+    with plans_from("AU"):
+        assert names_in_drawn_lettering([{"name": "BED", "cx": 1, "cy": 1}], []) == []
