@@ -131,6 +131,58 @@ def doors_at_solid_ends(drawings: Sequence[Mapping[str, Any]], arcs: Sequence[An
     return out
 
 
+def doors_drawn_shut(drawings: Sequence[Mapping[str, Any]], arcs: Sequence[Any], *, mm_per_pt: float, taken: Sequence[Sequence[float]] = ()) -> list[dict[str, Any]]:
+    """Doors drawn shut in their frame, as a slim closed box as long as the swing, with the leaf's open place and its swing in short dashes."""
+    mm, out = mm_per_pt, []
+    arcs = [a for a in arcs if LEAF_MM[0] <= a.radius_pt * mm <= LEAF_MM[1]]
+    if not arcs:
+        return []
+    rows: tuple[list[tuple[float, float, float]], ...] = ([], [])        # lines along x, lines along y: (where, from, to)
+    for d in drawings:
+        if d.get("type") not in ("s", "fs") or d.get("color") is None:
+            continue
+        for it in d.get("items") or ():
+            if it[0] == "l":
+                (x0, y0), (x1, y1) = ((float(q[0]), float(q[1])) for q in it[1:3])
+                for k, (u0, v0, u1, v1) in enumerate(((y0, x0, y1, x1), (x0, y0, x1, y1))):
+                    if abs(u0 - u1) * mm <= 3.0 and abs(v0 - v1) * mm > 3.0:
+                        rows[k].append(((u0 + u1) / 2.0, min(v0, v1), max(v0, v1)))
+    for arc in arcs:
+        r, c = arc.radius_pt, arc.centre
+        found = []
+        for shut, open_ in ((arc.start, arc.end), (arc.end, arc.start)):
+            if not (to := _made_square(arc, shut)) or not (away := _made_square(arc, open_)):
+                continue
+            k = 0 if abs(to[0] - c[0]) > abs(to[1] - c[1]) else 1           # the line the leaf shuts along
+            at, hinge, latch = c[1 - k], c[k], to[k]
+            long = [q for q in rows[k] if abs(q[0] - at) * mm <= 320.0 and r * 0.98 <= q[2] - q[1] <= r * 1.35 and min(abs(latch - q[1]), abs(latch - q[2])) * mm <= 120.0]
+            leaf = [(p, q) for p in long for q in long if 25.0 <= (q[0] - p[0]) * mm <= 60.0 and abs(p[1] - q[1]) * mm <= 3.0 and abs(p[2] - q[2]) * mm <= 3.0
+                    and min(abs(p[0] - at), abs(q[0] - at)) * mm <= 60.0
+                    and all(any(abs(e[0] - v) * mm <= 3.0 and abs(e[1] - p[0]) * mm <= 3.0 and abs(e[2] - q[0]) * mm <= 3.0 for e in rows[1 - k]) for v in (p[1], p[2]))]
+            lo, hi = sorted((c[1 - k], away[1 - k]))
+            along = [q for q in rows[1 - k] if abs(q[0] - hinge) * mm <= 60.0 and q[1] >= lo - 2.0 / mm and q[2] <= hi + 2.0 / mm]
+            broken = [q for q in along if (q[2] - q[1]) * mm <= 120.0]
+            if leaf and len(broken) >= 8 and len(broken) == len(along):
+                found.append((k, shut, open_, long, leaf[0]))
+        if len(found) != 1:
+            continue
+        k, shut, open_, long, (one, two) = found[0]
+        b = [0.0] * 4
+        b[k], b[k + 2] = min(q[1] for q in long), max(q[2] for q in long)
+        b[1 - k], b[3 - k] = min(q[0] for q in long), max(q[0] for q in long)
+        if any(min(b[2], t[2]) > max(b[0], t[0]) and min(b[3], t[3]) > max(b[1], t[1]) for t in [*taken, *(o["bounds_pdf_pts"] for o in out)]):
+            continue
+        wide = round((b[k + 2] - b[k]) * mm, 1)
+        out.append({"kind": "swing", "opening_category": "door", "detector": "door_drawn_shut_in_its_frame", "gap_kind": "swing", "axis": "vertical" if k else "horizontal",
+                    "hinge_pdf_pts": [[round(v, 3) for v in arc.centre]], "closed_line_pdf_pts": [[round(v, 3) for v in arc.centre], [round(v, 3) for v in shut]],
+                    "open_leaf_end_pdf_pts": [[round(v, 3) for v in open_]], "bounds_pdf_pts": [round(v, 3) for v in b],
+                    "gap_width_mm": wide, "measured_opening_width_mm": wide, "measured_leaf_width_mm": round((one[2] - one[1]) * mm, 1), "width_basis": "frame_drawn_round_the_shut_leaf",
+                    "wall_thickness_mm": round((b[3 - k] - b[1 - k]) * mm, 1), "printed_width_mm": None, "printed_label": None,
+                    "width_reconciliation_status": "drawn_leaf_only_no_printed_width", "arc_path_indices": sorted(arc.paths),
+                    "physical_opening_authenticated": False, "tag_bound": False})
+    return out
+
+
 OUTSIDE_RE = re.compile(r"^(?:BALCON(?:Y|IES)|TERRACE|PATIO|DECK|ALFRESCO|VERANDAH?|PORCH|COURTYARD|COURT|COVERED|P\.?O\.?S\.?)$")
 DOOR_WIDE_MM, NAME_WITHIN_MM = 2400.0, 3500.0
 INSIDE_WALL_MM = 122.0                 # an outside window sits in a thicker wall

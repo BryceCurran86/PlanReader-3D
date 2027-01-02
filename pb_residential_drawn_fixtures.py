@@ -1428,21 +1428,27 @@ LAUNDRY_M2 = 8.0
 
 def _bowls_by_their_company(shapes, plan: _Plan, pans, mm: float):
     """What a bowl is where the plan names no bathroom, laundry or kitchen: a basin with a toilet near it and no wall between,
-    a laundry tub in a small room of its own without a toilet, or the toilet's own pan."""
+    a laundry tub
+    by the word laundry or in a small room of its own without a toilet, or the toilet's own pan."""
+    from pb_residential_wall_envelope import OUTDOOR_SPACE_RE
+
     held: list[Any] = []
 
     def company(room: str, x: float, y: float) -> str:
-        if re.search(r"KIT|KTCH|PANTRY|SCULLERY|BUTLER|\bBAR\b", room, re.IGNORECASE):
+        if re.search(r"KIT|KTCH|PANTRY|SCULLERY|BUTLER|\bBAR\b|GARDEN|PLANT|LAWN", room, re.IGNORECASE) or OUTDOOR_SPACE_RE.search(room):
             return ""
+        if any(math.dist(q, (x, y)) * mm <= 900.0 for w, at in plan.named.items() if LAUNDRY_RE.fullmatch(w) for q in at):
+            return "laundry"
         if not held:
             named, plan.rooms = plan.rooms, [("BATHROOM ?", p) for _n, p in plan.rooms]
             try:
                 held.append([t["c"] for t in _pans_with_cisterns(shapes, plan, mm)] + list(pans))
             finally:
                 plan.rooms = named
-        near = [math.dist(c, (x, y)) * mm for c in held[0] if math.dist(c, (x, y)) * mm <= BASIN_TO_PAN_MM and not plan.walls.intersects(LineString([c, (x, y)]))]
-        if near:
-            return "pan" if min(near) <= 380.0 else "basin"
+        if any(math.dist(c, (x, y)) * mm <= 380.0 for c in held[0]):
+            return "pan"
+        if any(math.dist(c, (x, y)) * mm <= BASIN_TO_PAN_MM and not plan.walls.intersects(LineString([c, (x, y)])) for c in held[0]):
+            return "basin"
         own = min((p.area for _n, p in plan.rooms if p.buffer(300.0 / mm).contains(Point(x, y))), default=None)
         return "tub" if UNNAMED_RE.search(room) and own and own * (mm / 1000.0) ** 2 <= LAUNDRY_M2 else ""
 
@@ -1666,7 +1672,7 @@ def drawn_fixtures(drawings: Sequence[Mapping[str, Any]], regions: Sequence[Mapp
             it_is = what_bowl(room, x, y)
             if it_is == "pan":
                 continue
-            wet, laundry = it_is == "basin", it_is == "tub" and not any(k == "cooktop" for k, _c in fittings)
+            wet, laundry = it_is == "basin", bool(bench) and (it_is == "laundry" or it_is == "tub" and not any(k == "cooktop" for k, _c in fittings))
             if (wet or laundry) and bench and not bench["back"]:
                 bench = plan.bench_round(b, standing=False)
         if what == "bowl" and max(b[2] - b[0], b[3] - b[1]) * mm < 300.0:
