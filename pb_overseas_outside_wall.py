@@ -38,6 +38,13 @@ def _polygons(shape) -> list:
     return [g for g in getattr(shape, "geoms", [shape]) if g.geom_type == "Polygon" and not g.is_empty]
 
 
+def _thickened(lines, by: float):
+    """The lines given a width. Taken one by one and then joined: a big sheet's thousands of crossing lines at once take minutes."""
+    import shapely
+
+    return shapely.union_all(shapely.buffer(shapely.get_parts(lines), by, join_style="mitre", cap_style="square"))
+
+
 def _corners(quad) -> list[tuple[float, float]]:
     return [tuple(c)[:2] for c in ([quad.ul, quad.ur, quad.lr, quad.ll] if hasattr(quad, "ul") else quad)]
 
@@ -204,7 +211,7 @@ def _not_the_house(shape, heavy, thick, rooms, names, mm_per_pt: float):
     broad = shape.buffer(-half, join_style=2).buffer(half * 1.0001, join_style=2)
     pieces = _polygons(shape.difference(thick)) + _polygons(shape.difference(broad))
     goes, edges = [], shape.exterior.buffer(2 * on, join_style=2)
-    drawn = heavy.intersection(edges).buffer(2 * on, join_style=2, cap_style=3)
+    drawn = _thickened(heavy.intersection(edges), 2 * on)
     for piece in pieces:
         if piece.area * mm_per_pt ** 2 < 2e4 or piece.intersection(rooms).area > 0.1 * piece.area or any(piece.contains(Point(n)) for n in names):
             continue
@@ -224,7 +231,7 @@ def _out_to_its_walls(outdoors, walls, mm_per_pt: float):
     """A porch as far as the walls round it."""
     import shapely
 
-    grown = outdoors.buffer(TO_ITS_WALLS_MM / mm_per_pt, join_style=2).difference(walls.buffer(0.1, cap_style=3))
+    grown = outdoors.buffer(TO_ITS_WALLS_MM / mm_per_pt, join_style=2).difference(_thickened(walls, 0.1))
     return shapely.union_all([outdoors, *(g for g in _polygons(grown) if g.intersection(outdoors).area > 0.5 * g.area)])
 
 
@@ -234,7 +241,7 @@ def _from_outside(barrier, outdoors, rooms, break_mm: float, mm_per_pt: float) -
     from shapely.ops import unary_union
 
     half, blade = break_mm / 2 / mm_per_pt, BLADE_MM / 2 / mm_per_pt
-    thick = barrier.buffer(half, join_style=2, cap_style=3)
+    thick = _thickened(barrier, half)
     shut = unary_union([Polygon(g.exterior) for g in _polygons(thick)]).buffer(-half, join_style=2)
     if outdoors is not None:
         shut = shut.difference(outdoors)
@@ -301,7 +308,7 @@ def outside_wall_overseas(envelope: Mapping[str, Any], drawings: Sequence[Mappin
         doors = _wide_doors(lines, spaces, mm_per_pt)
         walls = shapely.union_all([*lines, *doors, *grey, *frames])
         heavy = shapely.union_all([*strong, *doors, *grey, *frames])
-        thick = heavy.buffer(ON_A_WALL_MM / mm_per_pt, join_style=2, cap_style=3)
+        thick = _thickened(heavy, ON_A_WALL_MM / mm_per_pt)
         porches = None if outdoors.is_empty else _out_to_its_walls(outdoors, walls, mm_per_pt)
         for break_mm in BREAKS_MM:
             parts = [_not_the_house(g, heavy, thick, indoors, unread, mm_per_pt) for g in _from_outside(walls, porches, indoors, break_mm, mm_per_pt)]
