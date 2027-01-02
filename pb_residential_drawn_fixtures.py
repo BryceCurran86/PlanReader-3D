@@ -1313,6 +1313,23 @@ def _showers(strokes, plan: _Plan, mm: float) -> list[tuple[float, float, float,
     return kept
 
 
+def _not_roof_windows(trays, strokes, plan: "_Plan", mm: float) -> list[tuple[float, float, float, float]]:
+    """Trays whose slanting lines are not drawn again, the same length and lean, in a room that is not wet: that is a roof window overhead."""
+    slant = [(a, b) for a, b, _dashed in [*plan.joined, *strokes]
+             if math.dist(a, b) * mm >= 500.0 and min(abs(a[0] - b[0]), abs(a[1] - b[1])) >= 0.1 * max(abs(a[0] - b[0]), abs(a[1] - b[1]))]
+    middle = lambda q: ((q[0][0] + q[1][0]) / 2.0, (q[0][1] + q[1][1]) / 2.0)
+    lean = lambda q: ((q[1][0] - q[0][0]) * (1 if q[1][1] >= q[0][1] else -1), abs(q[1][1] - q[0][1]))
+    kept = []
+    for b in trays:
+        whole = box(*b).buffer(300.0 / mm)
+        own = [q for q in slant if whole.contains(Point(q[0])) and whole.contains(Point(q[1]))]
+        twin = [q for q in own if any(math.dist(lean(q), lean(o)) * mm <= 25.0 and (at := plan.room_at(*middle(o))) and not WET_RE.search(at) and not at.startswith("Unlabelled")
+                                      for o in slant if o is not q and not whole.contains(Point(middle(o))))]
+        if len({lean(q)[0] > 0 for q in twin}) < 2:
+            kept.append(b)
+    return kept
+
+
 def _baths(shapes, mm: float) -> list[tuple[float, float, float, float]]:
     tubs = [s for s in shapes if 1150.0 <= s["long"] <= 1950.0 and 420.0 <= s["short"] <= 1000.0 and 0.72 <= s["fills"] and s["corners"] >= 8 and s["round"] <= 0.9]
     out = []
@@ -1592,7 +1609,7 @@ def drawn_fixtures(drawings: Sequence[Mapping[str, Any]], regions: Sequence[Mapp
         taken.append(box(*b))
     sized = _sized_trays(words, shapes, plan, mm) or (_drained_trays(shapes, plan, [*taken, *(box(*t["b"]) for t in toilets)], mm) if pictured else [])              # the size printed in a tray beats lines that may be its tiles
     apart = lambda found, kept: [b for b in found if not any(box(*b).buffer(-80.0 / mm).intersects(box(*o)) for o in kept)]
-    trays = [*sized, *apart(_showers(strokes, plan, mm), sized)]
+    trays = [*sized, *apart(_not_roof_windows(_showers(strokes, plan, mm), strokes, plan, mm), sized)]
     trays += apart(_cut_corner_trays(shapes, plan, mm), trays)
     trays += apart(_ringed_trays(shapes, plan, mm), trays)
     trays += apart(_named_trays(words, plan, mm), trays)                                   # its name alone, only where no tray was drawn
