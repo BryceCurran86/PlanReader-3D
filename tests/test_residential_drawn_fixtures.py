@@ -282,3 +282,15 @@ def test_a_basin_by_a_toilet_in_a_room_with_no_name_is_a_vanity_and_a_tub_in_a_s
     assert "vanity" not in kinds([*bench, *pan], "GARDEN", (6000, 5000)), "trees are drawn in rings too"
     assert "kitchen_bench" in kinds(bench, bare, (6000, 5000)), "an open room with no toilet keeps its kitchen sink"
     assert "kitchen_bench" in kinds([*bench, *pan], "KITCHEN", (6000, 5000)), "the plan's own name stands"
+
+
+def test_a_roof_window_drawn_over_the_bath_and_over_the_living_room_is_no_shower():
+    # an upright box with two lines from its top corners to the middle of its foot, in the bathroom and the same again over the living room
+    pane = lambda x, y: [rect(x, y, x + 800, y + 1400), line((x, y), (x + 400, y + 1400)), line((x + 800, y), (x + 400, y + 1400))]
+    rooms = [room("BATHROOM", 0, 0, 3000, 3000), room("LIVING", 3000, 0, 9000, 3000)]
+    tiles = [rect(x, 2900, x + 60, 2960) for x in range(1200, 2900, 100)]
+    showers = lambda *d: [f for f in read([*tiles, *d], rooms, (9000, 3000)) if f["kind"] == "shower"]
+    assert len(showers(*pane(0, 0))) == 1, "on its own in the bathroom it is the shower's tray"
+    assert not showers(*pane(0, 0), *pane(5000, 800))
+    other = [rect(5000, 800, 6000, 2000), line((5000, 800), (5500, 2000)), line((6000, 800), (5500, 2000))]
+    assert len(showers(*pane(0, 0), *other)) == 1, "another size of it elsewhere says nothing of this one"
