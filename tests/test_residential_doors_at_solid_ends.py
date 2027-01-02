@@ -76,3 +76,9 @@ def test_swings_that_are_no_missed_door_are_named():
     ring = [turned(r * math.cos(t), -r * math.sin(t), 0) for r, way in ((820, 1), (930, -1)) for t in [math.radians(x) for x in range(0, 91, 5)][::way]]
     p.draw_polyline([*ring, ring[0]], fill=(.4, .4, .4), color=None, closePath=True)
     assert why(drawings=p.get_drawings()) == "curve_of_a_wall"
+
+
+def test_what_stands_between_solid_ends_does_not_say_which_reading_saw_the_walls():
+    from pb_residential_doors_at_solid_ends import read_from_the_gaps
+    found = {"openings": [{"detector": "wall_band_gap"}, {"detector": "swing_between_solid_wall_ends"}, {"evidence_basis": "panels_from_one_solid_wall_end_to_another"}]}
+    assert read_from_the_gaps(found) == 1 and read_from_the_gaps({}) == 0

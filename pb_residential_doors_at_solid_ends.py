@@ -149,6 +149,12 @@ def panels_at_solid_ends(panels: Sequence[Mapping[str, Any]], drawings: Sequence
     return out
 
 
+def read_from_the_gaps(found: Mapping[str, Any]) -> int:
+    """How many openings a reading found by the walls' own gaps: what stands between solid wall ends is found whichever way the sheet is read,
+    so it says nothing of which reading saw the walls better."""
+    return sum(o.get("detector") != "swing_between_solid_wall_ends" and o.get("evidence_basis") != "panels_from_one_solid_wall_end_to_another" for o in found.get("openings") or ())
+
+
 def _on_the_arc(c: Sequence[float], ends: Sequence[Sequence[float]], share: float, r: float) -> Point:
     a0, a1 = (math.atan2(e[1] - c[1], e[0] - c[0]) for e in ends)
     at = a0 + ((a1 - a0 + math.pi) % (2 * math.pi) - math.pi) * share

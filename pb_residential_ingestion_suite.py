@@ -2237,7 +2237,8 @@ def trace_outlined_vector_floor_plan(
         if wall_tone > SOLID_WALL_FILL_MAX_LUM:
             # a sheet with grey walls may draw its doors and windows in grey too
             in_black = _openings_in(_grey_sheet_in_black(drw, _solid_wall_fill_polygons(drw, mm_per_pt, drw_w, drw_h, max_lum=wall_tone)))
-            if len(in_black.get("openings") or ()) >= len(drawn_openings.get("openings") or ()) + MORE_OPENINGS_IN_BLACK:
+            from pb_residential_doors_at_solid_ends import read_from_the_gaps
+            if read_from_the_gaps(in_black) >= read_from_the_gaps(drawn_openings) + MORE_OPENINGS_IN_BLACK:
                 drawn_openings = in_black
         from pb_residential_room_cells import lettering_is_drawn
         drawn_lettering = lettering_is_drawn(page_text(page, "words") or (), (bx0, by0, bx1, by1))
