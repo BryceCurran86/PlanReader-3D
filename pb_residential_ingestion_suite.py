@@ -1575,6 +1575,8 @@ def trace_outlined_vector_floor_plan(
             room_anchors += [{"name": name, "cx": x, "cy": y, "source": "room_schedule"} for name, x, y in numbered_rooms]
 
         # 3. Reuse proven preflight wall-band collectors + ISO-128 CAD heavy structural cut strokes
+        from pb_overseas_dimension_pen import without_dimension_lines
+        sheet_drawings = without_dimension_lines(sheet_drawings, page.get_text("words"), mm_per_pt=mm_per_pt) or sheet_drawings
         drw = sheet_drawings
         if grey_walls:
             from pb_residential_grey_walls import old_walls_in_black
