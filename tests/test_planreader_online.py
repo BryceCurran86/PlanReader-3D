@@ -213,3 +213,55 @@ def test_a_house_goes_to_jobhub_at_the_price_of_its_take_off(online):
     shown = builder.post(at + "/recalculate", json=draft).json()["grand_total_inc_gst"]
     sent = builder.post(at + "/publish-jobhub", json={"draft": draft})
     assert sent.status_code == 200 and sent.json()["grand_total_inc_gst"] == shown == 9240.0
+
+
+def test_publish_vr_handoff_to_jobhub_db_inserts_into_postgres_queue(monkeypatch):
+    import types
+    import pb_vr_local_suite_server as vr
+
+    assert vr.publish_vr_handoff_to_jobhub_db({"job_id": "JH-1", "organization_id": 7}, database_url="") is False
+
+    executed = []
+    committed = []
+
+    class _FakeCursor:
+        def execute(self, sql, params=()):
+            executed.append((sql, params))
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    class _FakeConn:
+        def cursor(self):
+            return _FakeCursor()
+
+        def commit(self):
+            committed.append(True)
+
+        def close(self):
+            pass
+
+    monkeypatch.setitem(sys.modules, "psycopg2", types.SimpleNamespace(connect=lambda *a, **kw: _FakeConn()))
+    ok = vr.publish_vr_handoff_to_jobhub_db(
+        {
+            "job_id": "JH-HOUSE-001",
+            "organization_id": 7,
+            "workspace": "house",
+            "client_name": "Jane",
+            "builder_name": "Builder Co",
+            "walls": 10,
+            "rooms": 4,
+            "subtotal_ex_gst": 50000.0,
+            "gst_amount": 5000.0,
+            "grand_total_inc_gst": 55000.0,
+            "published_at": "2027-01-02T00:00:00Z",
+        },
+        database_url="postgresql://u:p@host/db?sslmode=require",
+    )
+    assert ok is True
+    assert committed == [True]
+    assert any("CREATE TABLE IF NOT EXISTS planreader_vr_handoffs" in sql for sql, _ in executed)
+    assert any("INSERT INTO planreader_vr_handoffs" in sql and params[0] == "JH-HOUSE-001" and params[1] == 7 for sql, params in executed)

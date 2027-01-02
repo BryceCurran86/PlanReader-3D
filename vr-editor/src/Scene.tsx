@@ -449,19 +449,36 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
   useEffect(()=>{flagRevision.current++;},[repairSelection,repairRecords]);
   const syncGeneration=useRef(0);
   const saveFlags=(next:ReviewFlag[])=>{setDatabaseStatus("Saved locally ? syncing");flagState.current=next;setFlags(next);flagRevision.current++;try{localStorage.setItem(flagStorage,JSON.stringify(next));}catch{setFlagHint("Storage unavailable; export flags before leaving.");}};
+  const isLocalDesignOnly =
+    manifest.scope.workspaceId === "starter-house-local" ||
+    manifest.scope.documentId === "local-design" ||
+    manifest.scope.documentId === "local-scratch-design";
   useEffect(()=>{try{const next=readReviewFlags(localStorage.getItem(flagStorage),flagScope);flagState.current=next;setFlags(next);}catch{flagState.current=[];setFlags([]);}flagMode.current=null;flagRevision.current++;},[flagStorage]);
   useEffect(()=>{
+    if(isLocalDesignOnly){
+      setDatabaseStatus("Local flags only (open a PlanReader workspace to sync)");
+      return;
+    }
     const generation=++syncGeneration.current;
-    let cancelled=false;const run=async()=>{try{
+    let cancelled=false;let retry:number|undefined;
+    const run=async()=>{try{
       const remote=await syncReviewFlags(flagScope,flagState.current);
       if(cancelled||generation!==syncGeneration.current)return;
       const merged=mergeFlags(flagState.current,remote);
       if(JSON.stringify(merged)!==JSON.stringify(flagState.current)){flagState.current=merged;setFlags(merged);flagRevision.current++;try{localStorage.setItem(flagStorage,JSON.stringify(merged));}catch{}}
       setDatabaseStatus("Database synced ? "+remote.filter(f=>!f.removed).length+" stored");
-    }catch{if(!cancelled)setDatabaseStatus("Database unavailable ? saved locally; retrying");}};
-    const timer=window.setTimeout(run,450),retry=window.setInterval(run,15000);
-    return()=>{cancelled=true;window.clearTimeout(timer);window.clearInterval(retry);};
-  },[flagStorage,flags]);
+    }catch(err){
+      if(cancelled)return;
+      if(err instanceof Error&&err.message.includes("HTTP 403")){
+        if(retry!==undefined)window.clearInterval(retry);
+        setDatabaseStatus("Local flags only (view-only or closed session)");
+        return;
+      }
+      setDatabaseStatus("Database unavailable ? saved locally; retrying");
+    }};
+    const timer=window.setTimeout(run,450);retry=window.setInterval(run,15000);
+    return()=>{cancelled=true;window.clearTimeout(timer);if(retry!==undefined)window.clearInterval(retry);};
+  },[flagStorage,flags,isLocalDesignOnly]);
   const directSelection=useRef({kind:draftPickKind,id:draftSelection,reset:deselectSerial,onSelect:onDraftSelection});
   directSelection.current={kind:draftPickKind,id:draftSelection,reset:deselectSerial,onSelect:onDraftSelection};
   const callback = useRef(onSelect);
