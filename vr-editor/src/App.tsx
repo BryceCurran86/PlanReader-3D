@@ -37,6 +37,8 @@ import {
 } from "./vrEditorToolkit";
 import { QUALITY_PRESETS, detectRecommendedQualityTier, type QualityTier } from "./vrPerfEngine";
 import { buildDimensionedFloorPlanSvg } from "./floorPlanSvgExporter";
+import { MissingPagesPanel } from "./MissingPagesPanel";
+import { LightsPanel } from "./LightsPanel";
 import {ArchitecturalPlan} from "./ArchitecturalPlanPanel";
 import {SLAB_KINDS,SLAB_FINISHES,SLAB_SHAPES,SLAB_SHAPE_LABELS,slabArea,slabVolume,slabCorners,slabFromCorners,editSlabCorner,addIndependentSlab} from "./independentSlabs";
 import type {IndependentSlab,SlabKind,SlabFinish,SlabShape} from "./independentSlabs";
@@ -271,6 +273,8 @@ export function App() {
   const [autosaveRecovery, setAutosaveRecovery] = useState<{ savedAt: string; walls: BuildState["walls"]; ceilings: BuildState["ceilings"] } | null>(null);
   const [revisionsOpen, setRevisionsOpen] = useState(false);
   const [fileMenuOpen, setFileMenuOpen] = useState(false);
+  const [missingPagesOpen, setMissingPagesOpen] = useState(false);
+  const [lightsOpen, setLightsOpen] = useState(false);
   const [auFinishesOpen, setAuFinishesOpen] = useState(false);
   const [auSelections, setAuSelections] = useState<ClientSelectionRecord>({
     roof: AU_COLORBOND_SWATCHES[0],
@@ -1114,6 +1118,16 @@ export function App() {
     } : current);
   }
 
+  /** All or nothing: the fittings already in the house must all still be there afterwards. */
+  function changeCeilingLights(draft: ItemDraft, said: string) {
+    if (!manifest || projection || resizeEnabled) return false;
+    const walls = [...activeBatchSketches, ...buildState.walls, ...(activeAddedWallSketch ? [activeAddedWallSketch] : [])];
+    const after = new Set(currentItemPlacements(draft.items, manifest, walls, isDemo, buildState.ceilings).map(i => i.id)), had = new Set((catalogue?.draft.items ?? []).map(i => i.id));
+    if (draft.items.some(i => !had.has(i.id) && !after.has(i.id)) || placedItems.some(i => draft.items.some(d => d.id === i.id) && !after.has(i.id))) return false;
+    setLastEdit("place"); changeCatalogue(current => ({ ...current, draft, itemId: null })); setToolMessage(said);
+    return true;
+  }
+
   function onBuildAction(action: BuildAction) {
     if (!manifest || ((projection || resizeEnabled) && action.kind !== "done" && action.kind !== "saved")) {setToolMessage("Apply or reset the footprint preview before editing walls.");return;}
     if(action.kind==="floor-finish-region"||action.kind==="remove-floor-finish-region"){
@@ -1455,6 +1469,7 @@ export function App() {
     levelId: buildLevel,
     scopeKey: scopeKey(manifest),
   }) : null, [manifest, buildState.walls, buildState.ceilings, buildState.designStoreys, placedItems, windClass, auJurisdiction, auBuildingClass, buildLevel]);
+  const missingPagesInput = useMemo(() => missingPagesOpen && manifest ? { scene: manifest, build: buildState, shell: shellSettings, slabs: independentSlabs, items: placedItems, name: manifest.scope.projectId || manifest.scope.workspaceId } : null, [missingPagesOpen, manifest, buildState, shellSettings, independentSlabs, placedItems]);
   const serviceStudy=useMemo(()=>serviceRouteStudy(placedItems,serviceConnections,fixtureServiceObstacles(placedItems)),[placedItems,serviceConnections]);
   const clashInput = { walls: buildState.walls, ceilings: buildState.ceilings, items: placedItems, routes: serviceStudy.routes, shell, levelId: buildLevel };
   const clashes = useClashes(clashInput, toolbox === "framing" || stage === "framing");
@@ -1648,6 +1663,7 @@ export function App() {
         gst_amount?: number;
         grand_total_inc_gst?: number;
         delta_inc_gst?: number;
+        priced_on_assumed_wall_height_mm?: number | null;
         lines?: Array<{ trade?: string; rate_key?: string; quantity?: number; unit?: string; unit_rate?: number; line_total?: number }>;
       };
       const tot = Number(d.grand_total_inc_gst ?? 0);
@@ -1661,7 +1677,7 @@ export function App() {
         lines: Array.isArray(d.lines) ? d.lines : [],
       });
       const deltaStr = Math.abs(del) >= 0.01 ? ` (${sign}$${del.toLocaleString("en-AU", { minimumFractionDigits: 2, maximumFractionDigits: 2 })})` : "";
-      setLiveQuoteSync(`Live Quote: $${tot.toLocaleString("en-AU", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} inc GST${deltaStr}`);
+      setLiveQuoteSync(`Live Quote: $${tot.toLocaleString("en-AU", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} inc GST${deltaStr}${d.priced_on_assumed_wall_height_mm ? ` · walls assumed ${d.priced_on_assumed_wall_height_mm.toLocaleString("en-AU")} mm` : ""}`);
     } catch {
       if (!silent) setLiveQuoteSync("Live server quote sync unavailable.");
     }
@@ -2143,6 +2159,7 @@ export function App() {
               {manifest && authenticatedSource && !clientMode && <button type="button" onClick={() => { setFileMenuOpen(false); setRevisionsOpen(true); void loadWorkspaceRevisions(); }}>Revisions &amp; Approvals</button>}
               {manifest && <button type="button" onClick={() => { setFileMenuOpen(false); void syncLiveTakeoffQuote(false); }}>Recalculate Live Quote</button>}
               {manifest && authenticatedSource && !clientMode && <button type="button" onClick={() => { setFileMenuOpen(false); void generateVariationOrder(); }}>Export Variation Order</button>}
+              {manifest && !clientMode && <button type="button" onClick={() => { setFileMenuOpen(false); setMissingPagesOpen(true); }}>Missing plan pages…</button>}
               {manifest && <button type="button" onClick={() => { setFileMenuOpen(false); export2dFloorPlanSvg(); }}>Export 2D Plan SVG</button>}
               {manifest && <button type="button" onClick={() => { setFileMenuOpen(false); exportViewportSnapshotPng(); }}>Export 3D Snapshot PNG</button>}
               {manifest && <button type="button" onClick={() => { setFileMenuOpen(false); exportSelectionsSchedulePdf(); }}>Export Selections Schedule PDF</button>}
@@ -2156,6 +2173,8 @@ export function App() {
           onChange={event => { void importManifest(event.currentTarget.files?.[0]); event.currentTarget.value = ""; }} />
       </div>
     </header>
+    {lightsOpen && manifest && <LightsPanel workspaceId={manifest.scope.workspaceId} sourceKey={scopeKey(manifest)} sourceLevels={sourceLevels} level={buildLevel ?? ""} build={buildState} draft={catalogue?.draft ?? emptyItemDraft(scopeKey(manifest))} placed={placedItems} onApply={changeCeilingLights} onClose={() => setLightsOpen(false)} />}
+    {missingPagesInput && <MissingPagesPanel input={missingPagesInput} onClose={() => setMissingPagesOpen(false)} />}
     {busy && <p className="load-message" role="status">Opening scene…</p>}
     {error && <p className="load-message error" role="alert">{error}</p>}
     {autosaveRecovery && !unsavedEdits && manifest && (
@@ -2623,6 +2642,9 @@ export function App() {
               <button type="button" aria-pressed={outdoor} onClick={() => setOutdoor(v => !v)}>Grass and sky</button>
               <label><input type="checkbox" checked={inspection.showGrid} onChange={e => inspect({ showGrid: e.currentTarget.checked })} /> X and Y lines</label>
               <label><input type="checkbox" checked={allDimensions} onChange={e => setAllDimensions(e.currentTarget.checked)} /> All sizes</label>
+            </div>
+            <div {...inBox("items")}>
+              <button type="button" className="primary-tool" disabled={!buildState.ceilings.length || !!projection || resizeEnabled} title={buildState.ceilings.length ? "Fill a room with lights, or click each one in on the plan" : "Fit ceilings first, in the Rooms toolbox"} onClick={() => { enterMode("inspect"); setLightsOpen(true); }}>Lights on the plan…</button>
             </div>
             <div {...inBox("site")}>
               <button type="button" disabled={!storeySupport} onClick={() => addDesignLevel(true)}>Copy this storey above</button>

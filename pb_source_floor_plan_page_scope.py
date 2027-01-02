@@ -829,6 +829,8 @@ def _apply_corroborated_ocr_title_fallback(
     (``source == "label"``) with confidence >= ``_MIN_TITLE_SCORE``. Never
     accepts bare OCR headings and never mutates already-classified pages.
     """
+    from pb_residential_plan_beside_elevations import SMALL_BUILDING_PLAN_RE
+
     try:
         analyses = [
             title_authority.analyse_page(doc[index], index + 1)
@@ -855,6 +857,9 @@ def _apply_corroborated_ocr_title_fallback(
         types = tuple(sorted(_title_view_types(pt.title)))
         # "Drawing Title: Upper Floor": a sheet its title block calls by a storey and nothing else is the plan of that storey
         if not types and " FLOOR" in f" {pt.title.upper()}" and _STOREY_ALONE_RE.fullmatch(" ".join(pt.title.upper().split())):
+            types = (DrawingViewType.FLOOR_PLAN.value,)
+        # "Drawing Title: Shed Plan": a small building has one floor, and its plan is titled by what the building is
+        if not types and SMALL_BUILDING_PLAN_RE.fullmatch(" ".join(pt.title.upper().split())):
             types = (DrawingViewType.FLOOR_PLAN.value,)
         # A recognised title field is not proof of a drawing role. An
         # unknown OCR title must not remove a potentially valid floor plan.
@@ -1086,6 +1091,60 @@ def _without_the_drawing_list(doc: Any, decisions: tuple[SourceFloorPlanPageDeci
     return tuple(out)
 
 
+_A_LISTED_DRAWING_RE = re.compile(r"\s*[A-Z]{0,3}[-.]?\d{1,3}[.):]?\s+\S.*", re.IGNORECASE)
+
+
+def _without_covers(doc: Any, decisions: tuple[SourceFloorPlanPageDecision, ...]) -> tuple[SourceFloorPlanPageDecision, ...]:
+    """A sheet that lists the set's drawings and has next to nothing drawn on it is the cover, whatever its title block was left saying."""
+    from pb_shared_native_vector_inventory import shared_native_drawings
+    out = []
+    for d in decisions:
+        if d.classification == FLOOR_PLAN and len(shared_native_drawings(doc[d.page_index])) < _MIN_PLAN_LINEWORK and not doc[d.page_index].get_images():
+            listed = {text for text, _spot in _drawing_names_by_page(doc, [d.page_index])[d.page_index] if _A_LISTED_DRAWING_RE.fullmatch(text)}
+            if len(listed) >= _LISTED_DRAWINGS:
+                d = replace(d, classification=NOT_FLOOR_PLAN, reason_code=NOT_FLOOR_PLAN_PAGE_BOUND_TITLE, view_types=("register",), sheet_role="other_drawing",
+                            authenticated_floor_plan_viewport_count=0, viewport_types=("register",), is_mixed_sheet=False)
+        out.append(d)
+    return tuple(out)
+
+
+_FEWEST_ROOMS_BESIDE = 3
+_NOT_THE_NEW_PLAN_RE = re.compile(r"\b(?:EXISTING|EX|DEMOLITION|DEMO)\b", re.IGNORECASE)
+
+
+def _with_plans_beside_elevations(doc: Any, decisions: tuple[SourceFloorPlanPageDecision, ...]) -> tuple[SourceFloorPlanPageDecision, ...]:
+    """A sheet known by its elevations that draws a floor plan beside them, under a title of its own and with its rooms named, is that plan's sheet."""
+    looked = {DrawingViewType.ELEVATION.value, DrawingViewType.SECTION.value}
+    out = []
+    for d in decisions:
+        by_elevations = d.reason_code == NOT_FLOOR_PLAN_PAGE_BOUND_TITLE and d.view_types and set(d.view_types) <= looked
+        if ((by_elevations or d.reason_code == UNPROVEN_FLOOR_PLAN_PAGE and looked & set(d.viewport_types))
+                and DrawingViewType.FLOOR_PLAN.value in d.viewport_types and not _NOT_THE_NEW_PLAN_RE.search(d.title or "")):
+            title = _plan_beside(doc[d.page_index])
+            if title:
+                d = SourceFloorPlanPageDecision(d.page_index, FLOOR_PLAN, FLOOR_PLAN_PAGE_DRAWN_TITLE, title, (DrawingViewType.FLOOR_PLAN.value,),
+                                                sheet_role=FLOOR_PLAN, viewport_types=d.viewport_types, is_mixed_sheet=True)
+        out.append(d)
+    return tuple(out)
+
+
+def _plan_beside(page: Any) -> Optional[str]:
+    from pb_residential_ingestion_suite import _OUTLINED_ROOM_RE
+    from pb_residential_plan_beside_elevations import lettering_kept_as_text, plan_part_of_sheet, within
+    from pb_shared_native_vector_inventory import shared_native_drawings
+    tokens = lettering_kept_as_text(page)
+    drawings = shared_native_drawings(page)
+    if len(drawings) < _MIN_PLAN_LINEWORK:
+        return None
+    part = plan_part_of_sheet(page, tokens, drawings, _OUTLINED_ROOM_RE)
+    if part is None:
+        return None
+    here = [t["text"] for t in tokens if within(t["bbox"], part)]
+    title = next((t for t in here if re.search(r"\bFLOOR\s*PLAN$", t.upper())), None)
+    rooms = {t.upper() for t in here if len(t) <= 24 and _OUTLINED_ROOM_RE.search(t.upper())}
+    return title if title and not _NOT_THE_NEW_PLAN_RE.search(title) and len(rooms) >= _FEWEST_ROOMS_BESIDE else None
+
+
 def classify_source_floor_plan_pages(
     doc: Any,
     page_indices: Iterable[int],
@@ -1105,7 +1164,8 @@ def classify_source_floor_plan_pages(
         for index, page in ((index, doc[index]) for index in selected)
     )
     if allow_drawn_titles:
-        decisions = _with_drawn_titles(doc, _without_the_drawing_list(doc, decisions))
+        decisions = _with_plans_beside_elevations(doc, _without_covers(doc, _without_the_drawing_list(doc, decisions)))
+        decisions = _with_drawn_titles(doc, decisions)
     if (
         allow_corroborated_ocr_titles
         and decisions

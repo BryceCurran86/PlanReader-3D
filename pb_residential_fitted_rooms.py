@@ -6,6 +6,8 @@ from typing import Any, Mapping, Sequence
 
 from shapely.geometry import Point, Polygon
 
+from pb_residential_angled_fittings import turned_box, turner
+
 SHOWER_MEMBRANE_M = 1.8          # NCC 2022 part 10.2: shower walls are waterproofed to 1,800 mm
 SPLASHBACK_M = 0.6               # the usual gap from bench to overhead cupboards; the plans seldom give one
 PAST_THE_TRAY_MM = 150.0         # a tray may be drawn a little off the wall's face
@@ -61,9 +63,11 @@ def _windows_behind(o: Mapping[str, Any], openings: Sequence[Mapping[str, Any]],
     b, back = o["bounds_pt"], o.get("wall_side")
     up = back in ("west", "east")
     at = {"west": b[0], "east": b[2], "north": b[1], "south": b[3]}[back]
-    lost = 0.0
+    lost, deg = 0.0, o.get("angle_deg")
     for w in openings or ():
         g = w.get("bounds_pdf_pts") or w.get("bbox_pdf_pts")
+        if g and deg:
+            g = turned_box(g, deg, w.get("corners_pdf_pts"))
         if not g or w.get("opening_category") not in ("window", "sliding_door"):
             continue
         i = 0 if up else 1
@@ -94,6 +98,12 @@ def fitted_rooms(fixtures: Sequence[Mapping[str, Any]], regions: Sequence[Mappin
         if here is None:
             continue
         b, kind = f["bounds_pt"], f["kind"]
+        if f.get("angle_deg"):                                  # measured on the sheet turned square to its room
+            from shapely.ops import transform
+
+            onto = turner(f["angle_deg"])[0]
+            b, poly = f["square_bounds_pt"], transform(lambda xs, ys: tuple(zip(*(onto(x, y) for x, y in zip(xs, ys)))), poly)
+            f = {**f, "bounds_pt": b}
         if kind == "shower":
             sides = walled_sides(b, poly, mm)
             walls, open_ = sum(n for _s, n, w in sides if w), sum(n for _s, n, w in sides if not w)
@@ -109,6 +119,8 @@ def fitted_rooms(fixtures: Sequence[Mapping[str, Any]], regions: Sequence[Mappin
             here["cooktops"] += 1
         elif kind == "kitchen_sink":
             here["sinks"] += 1
+        elif kind == "overhead_cupboard":
+            here["overheads_lm"] = round(here.get("overheads_lm", 0.0) + max(0.0, float(f["width_m"]) - _windows_behind(f, openings, mm)), 3)
         elif kind in ("kitchen_bench", "kitchen_island", "vanity", "laundry_cabinet"):
             long, deep = float(f["width_m"]), float(f["depth_m"])
             bench = {"kind": kind, "length_m": round(long, 3), "depth_m": round(deep, 3), "top_m2": round(long * deep, 3), "against_a_wall": bool(f.get("wall_side"))}
@@ -127,6 +139,7 @@ def fitted_rooms(fixtures: Sequence[Mapping[str, Any]], regions: Sequence[Mappin
     return {
         "rooms": list(rooms.values()), "bathrooms_without_a_vanity": bare, "bathrooms_to_check": [str(r.get("display_name")) for r, _p in shapes if str(r.get("region_id")) in bare], "kitchens_without_a_bench": unread_kitchens,
         "kitchen_bench_lm": length("kitchen_bench"), "island_lm": length("kitchen_island"), "laundry_bench_lm": length("laundry_cabinet"), "vanity_lm": length("vanity"),
+        "overheads_lm": round(sum(r.get("overheads_lm", 0.0) for r in rooms.values()), 3),
         "vanities": sum(b["kind"] == "vanity" for b in every),
         "benchtop_m2": {k: round(sum(b["top_m2"] for b in every if b["kind"] == k), 3) for k in dict.fromkeys(b["kind"] for b in every)},
         "sinks": cuts["kitchen_sink"], "cooktops": cuts["cooktop"],
@@ -242,7 +255,10 @@ def add_fitting_rows(add: Any, trades: Mapping[str, Any], *, estimate: str, meas
                 value = joinery["kitchen_cabinetry_run_lm"] if key == "kitchen" else None
             if value:
                 add(f"cabinetry_run.{key}", "Cabinetry", item, value, "lm", ("Cabinetry",), kind="part", of="cabinetry_run", status=sure)
-        if joinery.get("overheads_named") and fitted["kitchen_bench_lm"]:
+        if (fitted.get("overheads_lm") or 0.0) >= 0.5:
+            add("overheads", "Cabinetry", "Overhead cupboards", fitted["overheads_lm"], "lm", ("Cabinetry",), status=measured,
+                note="Along the broken line the plan draws over the kitchen and laundry benches, less windows. A rangehood in the run is counted as cupboard")
+        elif joinery.get("overheads_named") and fitted["kitchen_bench_lm"]:
             run = max(0.0, fitted["splashback_m2"]["kitchen"] / SPLASHBACK_M - 0.9 * fitted["cooktops"])
             if run:
                 add("overheads", "Cabinetry", "Overhead cupboards", run, "lm", ("Cabinetry",), status=estimate,

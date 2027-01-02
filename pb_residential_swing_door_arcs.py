@@ -59,6 +59,7 @@ class SwingArc:
     sweep_deg: float
     path_index: int
     member_paths: tuple[int, ...] = ()
+    part_open: bool = False      # drawn standing part open; ``end`` is where it would stand fully open, and nothing is drawn there
 
     @property
     def paths(self) -> tuple[int, ...]:
@@ -373,8 +374,87 @@ def _without_curved_walls(arcs: Sequence[SwingArc], mm_per_pt: float) -> list[Sw
     return [a for a in arcs if not any(b is not a and faces(a, b) for b in arcs)]
 
 
+PART_OPEN_DEG = 20.0
+ON_THE_LINE_SHARE, LEAF_MEETS_SHARE = 0.06, 0.06
+
+
+def _doors_drawn_part_open(curves: Sequence[tuple], drawings: Sequence[Mapping[str, Any]]) -> list[SwingArc]:
+    """Doors drawn standing part open: a short curve from the closed latch to the end of the leaf, and the leaf back to the hinge.
+
+    Each is given as the quarter circle it is part of. The leaf has to be there, as long as the curve is wide, and the other end
+    of the curve has to be level with the hinge: a rounded corner has no leaf, and the sides of a marked angle run on past it.
+    """
+    if not curves:
+        return []
+    import numpy as np
+
+    segs = _straight_segments(drawings)
+    if not segs:
+        return []
+    table = np.array([(*a, *b) for _i, a, b in segs], dtype=float)
+    out = []
+    for (cx, cy), r, first, last, idx in curves:
+        near = LEAF_MEETS_SHARE * r
+        found = []
+        for shut, leaf_end in ((first, last), (last, first)):
+            dx, dy = shut[0] - cx, shut[1] - cy
+            if min(abs(dx), abs(dy)) > ON_THE_LINE_SHARE * r:
+                continue
+            from_hinge = [np.hypot(table[:, k] - cx, table[:, k + 1] - cy) <= near for k in (0, 2)]
+            at_end = [np.hypot(table[:, k] - leaf_end[0], table[:, k + 1] - leaf_end[1]) <= near for k in (0, 2)]
+            leaf = np.flatnonzero(from_hinge[0] & at_end[1] | from_hinge[1] & at_end[0])
+            if len(leaf):
+                found.append((shut, leaf_end, leaf))
+        if len(found) != 1:
+            continue
+        shut, leaf_end, leaf = found[0]
+        level = abs(shut[0] - cx) >= abs(shut[1] - cy)
+        side = math.copysign(r, leaf_end[1] - cy if level else leaf_end[0] - cx)
+        square = (cx, cy + side) if level else (cx + side, cy)
+        out.append(SwingArc((cx, cy), r, shut, square, 90.0, idx, tuple(dict.fromkeys((idx, *(segs[n][0] for n in leaf)))), part_open=True))
+    return out
+
+
+PIECE_DEG, PIECES_MEET_PT = 8.0, 0.5
+
+
+def _drawn_in_pieces(pieces: Sequence[tuple[int, list[tuple[float, float]], float]], lo: float, hi: float) -> list[SwingArc]:
+    """Swings whose curve is drawn as two or three strokes, each too short to be one: they meet end to end and lie on one circle."""
+    left, out = [([i], list(pts), r) for i, pts, r in pieces], []
+    while left:
+        ids, pts, r = left.pop(0)
+        grown = True
+        while grown and len(ids) < 3:
+            grown = False
+            for other in left:
+                if abs(other[2] - r) > 0.05 * r:
+                    continue
+                q = other[1]
+                ways = [(pts, q), (pts, q[::-1]), (pts[::-1], q), (pts[::-1], q[::-1])]
+                meet = [(a, b) for a, b in ways if math.dist(a[-1], b[0]) <= PIECES_MEET_PT]
+                if len(meet) != 1:
+                    continue
+                joined = meet[0][0] + meet[0][1][1:]
+                fit = _fit_circle(joined)
+                if fit is None or fit[3] > 0.5 * MAX_FIT_RESIDUAL_FRACTION * fit[2] or _sweep_deg(fit[0], fit[1], joined) > MAX_SWEEP_DEG:
+                    continue
+                ids, pts, r = ids + other[0], joined, fit[2]
+                left.remove(other)
+                grown = True
+                break
+        if len(ids) < 2:
+            continue
+        cx, cy, r, _rms = _fit_circle(pts)
+        sweep = _sweep_deg(cx, cy, pts)
+        if lo <= r <= hi and MIN_SWEEP_DEG <= sweep <= MAX_SWEEP_DEG:
+            out.append(SwingArc((cx, cy), r, pts[0], pts[-1], sweep, ids[0], tuple(ids)))
+    return out
+
+
 def _swing_arcs(drawings: Sequence[Mapping[str, Any]], mm_per_pt: float, lightest: float = 0.45) -> list[SwingArc]:
     arcs: list[SwingArc] = []
+    part_open: list[tuple] = []
+    pieces: list[tuple[int, list[tuple[float, float]], float]] = []
     lo, hi = MIN_LEAF_MM / mm_per_pt, MAX_LEAF_MM / mm_per_pt
     for idx, pts in path_chains(drawings, lightest):
         if len(pts) < MIN_CHAIN_VERTICES and not any(
@@ -390,6 +470,10 @@ def _swing_arcs(drawings: Sequence[Mapping[str, Any]], mm_per_pt: float, lightes
         if not lo <= r <= hi or rms > MAX_FIT_RESIDUAL_FRACTION * r:
             continue
         sweep = _sweep_deg(cx, cy, pts)
+        if PIECE_DEG <= sweep < MIN_SWEEP_DEG:
+            pieces.append((idx, list(pts), r))
+        if PART_OPEN_DEG <= sweep < MIN_SWEEP_DEG:
+            part_open.append(((cx, cy), r, pts[0], pts[-1], idx))
         if not MIN_SWEEP_DEG <= sweep <= MAX_SWEEP_DEG:
             continue
         arcs.append(SwingArc((cx, cy), r, pts[0], pts[-1], sweep, idx))
@@ -404,7 +488,9 @@ def _swing_arcs(drawings: Sequence[Mapping[str, Any]], mm_per_pt: float, lightes
         if not MIN_SWEEP_DEG <= sweep <= MAX_SWEEP_DEG:
             continue
         arcs.append(SwingArc((cx, cy), r, pts[0], pts[-1], sweep, members[0], tuple(members)))
-    return arcs
+    whole = _drawn_in_pieces(pieces, lo, hi)
+    used = {i for a in whole for i in a.paths}
+    return arcs + whole + _doors_drawn_part_open([c for c in part_open if c[4] not in used], drawings)
 
 
 @once_per_drawing
@@ -511,6 +597,7 @@ DOOR_GAP_TOLERANCE_MM = 150.0
 FAR_FACE_SHARE = 0.25
 SWING_ONLY_GAPS = ("beside_cross_wall", "between_drawn_jambs")
 SIDELIGHT_GLAZED_SHARE = 0.8
+SMALL_LEAF_SHARE = 0.2          # of a pair's whole width: 300 beside 1,200
 HUNG_OFF_THE_WALL_MM = 90.0      # a door symbol drawn with its hinge standing clear of the wall's face
 
 
@@ -617,6 +704,26 @@ def each_drawn_once(arcs: Sequence[SwingArc], mm_per_pt: float) -> list[SwingArc
     return out
 
 
+SAME_HINGE_MM, SAME_LEAF_SHARE = 100.0, 0.15
+
+
+def _one_symbol_one_door(groups, gaps, mm_per_pt: float):
+    """A leaf drawn with its thickness has two curves about one hinge: both edges of one door, so the one that fits the gap speaks for it."""
+    singles: dict[int, list[int]] = {}
+    for n, (kind, _members, g) in enumerate(groups):
+        singles.setdefault(g, []).append(n if kind == "swing" else -1)
+    drop: set[int] = set()
+    for g, rows in singles.items():
+        if len(rows) < 2 or -1 in rows:
+            continue
+        (a, end), *rest = [groups[n][1][0] for n in rows]
+        if all(math.dist(a.centre, b.centre) * mm_per_pt <= SAME_HINGE_MM and math.dist(end, e) * mm_per_pt <= 2 * SAME_HINGE_MM
+               and abs(a.radius_pt - b.radius_pt) <= SAME_LEAF_SHARE * a.radius_pt for b, e in rest):
+            best = min(rows, key=lambda n: abs(groups[n][1][0][0].radius_pt * mm_per_pt - float(gaps[g]["gap_width_mm"])))
+            drop.update(n for n in rows if n != best)
+    return [x for n, x in enumerate(groups) if n not in drop]
+
+
 def detect_swing_doors(
     drawings: Sequence[Mapping[str, Any]],
     *,
@@ -650,7 +757,7 @@ def detect_swing_doors(
 
     used_arcs: set[int] = set()
     groups: list[tuple[str, list, int]] = []
-    # 1. Pairs: equal arcs whose free ends meet half-way, hinge line in a gap.
+    # 1. Pairs: two arcs whose free ends meet between their hinges, hinge line in a gap.
     for i, a in enumerate(arcs):
         if i in used_arcs:
             continue
@@ -658,13 +765,16 @@ def detect_swing_doors(
             if j in used_arcs:
                 continue
             b = arcs[j]
-            if abs(a.radius_pt - b.radius_pt) > 0.1 * a.radius_pt:
+            both, small = a.radius_pt + b.radius_pt, min(a.radius_pt, b.radius_pt)
+            if small < SMALL_LEAF_SHARE * both:
                 continue
             span = math.dist(a.centre, b.centre)
-            if not 1.8 * a.radius_pt <= span <= 2.2 * a.radius_pt:
+            if not 0.9 * both <= span <= 1.1 * both:
                 continue
-            mid = ((a.centre[0] + b.centre[0]) / 2, (a.centre[1] + b.centre[1]) / 2)
-            tol = max(1.0, 0.1 * a.radius_pt)
+            # a wide leaf and a narrow one meet where their widths say, not half-way
+            t = a.radius_pt / both
+            mid = tuple(a.centre[n] + t * (b.centre[n] - a.centre[n]) for n in (0, 1))
+            tol = max(1.0, 0.1 * small)
             ea = min((a.start, a.end), key=lambda e: math.dist(e, mid))
             eb = min((b.start, b.end), key=lambda e: math.dist(e, mid))
             if math.dist(ea, mid) > tol or math.dist(eb, mid) > tol:
@@ -701,6 +811,7 @@ def detect_swing_doors(
             abstained.append({"centre_pdf_pts": [round(v, 3) for v in a.centre],
                               "reason": "no_unique_wall_gap_for_closed_leaf" if not (m_start or m_end) else "closed_direction_ambiguous"})
     # One door per gap: a gap claimed twice abstains both claims.
+    groups = _one_symbol_one_door(groups, gaps, mm_per_pt)
     claims: dict[int, int] = {}
     for _, _, g in groups:
         claims[g] = claims.get(g, 0) + 1

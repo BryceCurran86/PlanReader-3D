@@ -2438,7 +2438,8 @@ def process_document(
             return created, f"Processed with {len(failures)} page(s) that failed to render: {'; '.join(failures[:5])}"
     elif suffix in {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"}:
         with Image.open(path) as img_raw:
-            img = img_raw.convert("RGB")
+            from PIL import ImageOps
+            img = ImageOps.exif_transpose(img_raw).convert("RGB")          # a phone photo the way up it was taken
             image_path = pages_dir / f"doc_{document_id}_page_1.png"
             img.save(image_path)
             width, height = img.width, img.height
@@ -5897,7 +5898,7 @@ def project_documents_page(workspace: dict[str, Any], bridge: JobHubBridge | Non
             st.dataframe(linked, use_container_width=True, hide_index=True)
     with tabs[2]:
         takeoff_import_panel(int(workspace["id"]), "doc_takeoff_import")
-        uploads = st.file_uploader("Upload plans, specifications, schedules and images", type=["pdf","png","jpg","jpeg","webp","docx","xlsx","xls","csv","txt"], accept_multiple_files=True)
+        uploads = st.file_uploader("Upload plans, specifications, schedules and images", type=["pdf","png","jpg","jpeg","webp","bmp","tif","tiff","docx","xlsx","xls","csv","txt"], accept_multiple_files=True)
         category = st.selectbox("Document category", ["Plans","Specifications","Schedules","Addenda","Scope / tender documents","Site photos","Other"])
         mirror = st.checkbox("Record these uploads as linked PlanReader documents in the shared JobHub database", value=bool(bridge and workspace.get("jobhub_job_id")))
         total_bytes=sum((int(getattr(u,"size",0) or 0)) for u in uploads or [])

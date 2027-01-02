@@ -22,7 +22,7 @@ from zoneinfo import ZoneInfo
 from pb_data_dir import planreader_data_dir
 from planreader_commercial.billing import PLAN_TIERS, TRIAL_PLANS_PER_MONTH, next_plan
 
-_PLAN_FILES = (".pdf", ".png", ".jpg", ".jpeg", ".webp")
+_PLAN_FILES = (".pdf", ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff")
 VR_OWNER_FILE = "owner.json"
 
 

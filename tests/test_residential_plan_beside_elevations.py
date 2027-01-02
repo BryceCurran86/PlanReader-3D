@@ -4,9 +4,9 @@ import re
 import fitz
 import pytest
 
-from pb_residential_plan_beside_elevations import plan_part_of_sheet, within
+from pb_residential_plan_beside_elevations import SMALL_BUILDING_PLAN_RE, plan_part_of_sheet, small_building_beside_its_elevations, within
 
-ROOM = re.compile(r"BATH|STORE|GYM", re.IGNORECASE)
+ROOM = re.compile(r"BATH|STORE|GYM|POWDER", re.IGNORECASE)
 
 
 def _page(rotation=0):
@@ -58,3 +58,22 @@ def test_a_sheet_that_cannot_be_told_apart_stays_unread(tokens):
 
 def test_no_blank_strip_no_cut():
     assert plan_part_of_sheet(_page(), TITLES, [*DRAWN, _ink(300, 180, 310, 320)], ROOM) is None
+
+
+def test_elevations_both_beside_and_below_are_parted_one_after_the_other():
+    drawn = [BORDER, _ink(50, 50, 300, 200), _ink(450, 50, 700, 180), _ink(50, 320, 300, 420), _ink(450, 320, 700, 420)]
+    tokens = [_token("Gym", 100, 100), _token("Shed Plan", 50, 215), _token("West Elevation", 450, 190), _token("East Elevation", 70, 430),
+              _token("North Elevation", 450, 430), _token("Shed Plan", 600, 570)]
+    assert small_building_beside_its_elevations(tokens)
+    part = plan_part_of_sheet(_page(), tokens, drawn, ROOM)
+    assert 300 < part[2] < 450 and 225 < part[3] < 320
+    assert [within(d["rect"], part) for d in drawn[1:]] == [True, False, False, False]
+
+
+@pytest.mark.parametrize("title, small", [("SHED PLAN", True), ("PROPOSED POOL HOUSE FLOOR PLAN", True), ("SITE PLAN", False), ("GARAGE SLAB PLAN", False), ("SHED ROOF PLAN", False)])
+def test_a_small_buildings_plan_is_titled_by_the_building(title, small):
+    assert bool(SMALL_BUILDING_PLAN_RE.fullmatch(title)) is small
+
+
+def test_a_note_on_a_window_frame_is_no_powder_room():
+    assert plan_part_of_sheet(_page(), [*TITLES, _token("Aluminium Powder", 200, 340)], DRAWN, ROOM)

@@ -199,6 +199,16 @@ def test_published_3d_houses_are_isolated_across_companies_and_links(tmp_path: P
             assert _req(f"{base}/api/editor/workspaces/{slug_a}/{suffix}", headers=hdr_b)[0] == 403
             assert _req(f"{base}/api/editor/workspaces/{slug_a}/{suffix}")[0] == 403
             assert _req(f"{base}/api/editor/workspaces/{slug_a}/{suffix}", headers=hdr_a)[0] == 200
+        # The plan laid under the house is as private as the house.
+        picture = f"{base}/api/editor/workspaces/{slug_a}/plan-picture/0"
+        (ws_root / slug_a / "plan_picture_0.png").write_bytes(b"\x89PNG")
+        for who, answer in ((hdr_a, 200), (hdr_b, 403), ({}, 403)):
+            try:
+                with urllib.request.urlopen(urllib.request.Request(picture, headers=who), timeout=5) as resp:
+                    got = resp.status
+            except urllib.error.HTTPError as exc:
+                got = exc.code
+            assert got == answer
         assert _req(f"{base}/api/editor/workspaces/legacy/manifest", headers=hdr_a)[0] == 403
         assert _req(f"{base}/api/editor/workspaces/legacy/manifest")[0] == 200
         assert _req(f"{base}/api/editor/workspaces/{slug_a}/save", method="POST", body=d_a, headers=hdr_b)[0] == 403

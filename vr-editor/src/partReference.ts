@@ -5,12 +5,12 @@ import type {CeilingDraft,WallVisual} from "./buildPlacement.ts";
 import {getCatalogueItem} from "./itemCatalogue.ts";
 
 export type TakeoffLine=[item:string,quantity:number|null,unit:string,status:string];
-export type StoreyReference={page:number;rooms:Record<string,[string,number]>;openings:Record<string,[string,number|null,number|null,string[]]>;lines:Record<string,TakeoffLine>};
+export type StoreyReference={page:number;rooms:Record<string,[string,number]>;openings:Record<string,[string,number|null,number|null,string[]]>;lines:Record<string,TakeoffLine>;assumedWallHeightMm?:number};
 export type TakeoffReference={storeys:StoreyReference[]};
 export type TouchedModel={walls:readonly WallVisual[];ceilings:readonly CeilingDraft[];items:readonly PlacedItem[];levels:readonly string[];elevations:Readonly<Record<string,number>>;level:string|null};
 export type PartAnswer={name:string;detail:string;page:number|null;storey:string;lines:TakeoffLine[]};
 
-const ITEM_LINES:readonly [RegExp,readonly string[]][]=[
+export const ITEM_LINES:readonly [RegExp,readonly string[]][]=[
  [/^lights-(recessed-downlight|adjustable|flush)/,["electrical.downlight_led"]],
  [/^lights-ceiling-fan/,["electrical.ceiling_fan"]],[/^lights-ceiling-exhaust/,["electrical.exhaust_fan"]],
  [/^lights-/,["electrical.other_light"]],[/^electrical-smoke/,["electrical.smoke_alarm"]],
@@ -21,7 +21,7 @@ const ITEM_LINES:readonly [RegExp,readonly string[]][]=[
  [/^cabinets-/,["cabinetry_run","cabinetry","benchtop"]],[/kitchen-sink/,["fixture.kitchen_sink"]],[/basin/,["fixture.vanity_basin"]],
 ];
 const DOOR_LINES:Record<string,string>={garage:"garage_door",cavity:"cavity_slider",swing:"hinged_door"};
-const own=(id:string)=>id.replace(/^design-s\d+-/,"design-");
+export const own=(id:string)=>id.replace(/^design-s\d+-/,"design-");
 
 function inside(ring:readonly (readonly number[])[],x:number,z:number){
  let hit=false;
@@ -87,7 +87,7 @@ export function answerFor(point:readonly [number,number,number],model:TouchedMod
    return say(label,[size,read?.[3]?.length?(read[3].length>1?"Between ":"In ")+read[3].join(" and "):""].filter(Boolean).join(". "),storey.lines[key]?key:"openings",...(o.openingKind==="window"?["glass","sills","reveals"]:o.openingKind==="door"?["architrave","hinges","handle_sets"]:["architrave"]));
   }
   const outside=(wall.w.assembly as {sourceRole?:string}|undefined)?.sourceRole==="exterior",long=Math.hypot(wall.w.end[0]-wall.w.start[0],wall.w.end[1]-wall.w.start[1]);
-  const detail=long.toFixed(2)+" m long, "+wall.w.heightM.toFixed(2)+" m high"+(where?". "+where:"");
+  const detail=long.toFixed(2)+" m long, "+wall.w.heightM.toFixed(2)+" m high"+(storey.assumedWallHeightMm&&Math.abs(wall.w.heightM*1000-storey.assumedWallHeightMm)<1?" (assumed: the plan prints no wall height)":"")+(where?". "+where:"");
   return outside?say("Outside wall",detail,"outer_wall","outer_run","frame.outer","insulation.wall","inner_wall"):say("Inside wall",detail,"inner_wall","inner_wall.painted","inner_wall.tiled","frame.inner","skirting","plates");
  }
  if(up>topOfRoom+.1)return say("Roof","","roof","ridge","fascia","gutter","soffit","insulation.roof");

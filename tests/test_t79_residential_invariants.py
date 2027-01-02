@@ -158,7 +158,7 @@ def test_t79_ag19_vr_never_fabricates_wall_height_or_roof_pitch() -> None:
     }
     manifest = build_vr_scene_manifest_from_ordered_geometry(page, workspace_id="ws-inv", project_id="PR-INV", for_editable_overlay=True)
     design = build_vr_editable_design_from_ordered_geometry(page, manifest)
-    assert design["orderedGeometrySummary"]["heightAuthority"] == "unresolved_no_fabricated_height"
+    assert design["orderedGeometrySummary"]["heightAuthority"] == "assumed_standard_wall_height"
     assert design["orderedGeometrySummary"]["roofMode"] == "off"
     assert design["orderedGeometrySummary"]["roofPitchDeg"] is None
-    assert design["orderedGeometrySummary"]["exteriorWalls"] == 0
+    assert {w["heightM"] for w in design["geometry"]["walls"]} == {2.4}

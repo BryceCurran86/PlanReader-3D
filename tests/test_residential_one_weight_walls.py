@@ -38,3 +38,10 @@ def test_a_sheet_with_its_own_pens_is_left_alone():
     mixed = [dict(d, width=0.5) if k < 60 else d for k, d in enumerate(drawings)]
     assert walls_in_a_wall_pen(mixed, mm_per_pt=MM) is None
     assert walls_in_a_wall_pen(drawings[:200], mm_per_pt=MM) is None
+
+
+def test_a_sheet_that_gave_no_walls_is_looked_at_again_whatever_its_pen():
+    drawings = _sheet(0.35)[0]
+    assert walls_in_a_wall_pen(drawings, mm_per_pt=MM) is None
+    assert walls_in_a_wall_pen(drawings, mm_per_pt=MM, no_walls_found=True)
+    assert walls_in_a_wall_pen([], mm_per_pt=MM, no_walls_found=True) is None

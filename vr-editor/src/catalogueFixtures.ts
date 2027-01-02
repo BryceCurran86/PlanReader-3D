@@ -196,6 +196,17 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
       batchParts(trimParts,"Oven glazing edge and handle mounts",trim);
       break;
     }
+    case "washer": {
+      softBox(w,h,d*.94,0,h/2,-d*.03).name="Appliance carcass";
+      box(w*.94,h*.11,d*.02,0,h*.915,d*.45,detail).name="Appliance control fascia";
+      box(w*.2,h*.03,d*.008,w*.26,h*.915,d*.464,lens).name="Appliance status display";
+      disk(Math.min(w,h)*.045,d*.03,0,h*.915,d*.465).name="Programme dial";
+      const r=Math.min(w*.34,h*.27),ring=mesh(new THREE.TorusGeometry(r,r*.09,10,48),0,h*.46,d*.455,detail);ring.scale.z=Math.min(1,d*.02/(r*.09));ring.name="Round door ring";
+      const glass=new THREE.MeshStandardMaterial({color:0x20272a,metalness:.18,roughness:.12});
+      disk(r*.93,d*.012,0,h*.46,d*.45,glass).name="Round door glass";
+      box(w*.94,Math.min(.04,h*.05),d*.01,0,h*.045,d*.445,detail).name="Recessed appliance plinth";
+      break;
+    }
     case "fridge":
     case "dishwasher": {
       softBox(w,h,d*.92,0,h/2,-d*.04).name="Appliance carcass";
@@ -228,6 +239,16 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
       const ringMaterial=new THREE.MeshStandardMaterial({color:0x7b8183,roughness:.5});
       for(const x of [-.24,.24])for(const z of [-.23,.23]){const radius=Math.min(w,d)*.17;const ring=mesh(new THREE.TorusGeometry(radius,.0013,4,32),x*w,h+.001,z*d,ringMaterial);ring.rotation.x=-Math.PI/2;ring.name="Induction zone";ring.castShadow=false;}
       for(let i=0;i<4;i++){const x=(i-1.5)*w*.09;box(w*.055,.001,d*.012,x,h+.002,d*.43,ringMaterial).name="Cooktop touch control";}
+      break;
+    }
+    case "wall-cabinet": {
+      box(w,h,d*.88,0,0,d*.44).name="Overhead cupboard carcass";
+      const doors=Math.max(1,count);
+      for(let i=0;i<doors;i++){
+        box(w/doors-.004,h-.006,d*.06,(i+.5)*w/doors-w/2,0,d*.91).name="Overhead cupboard door";
+        const pull=doors===1?w*.38:(i===0?-1:1)*.03;
+        box(.012,Math.min(.14,h*.2),d*.05,pull,-h/2+.1,d*.965,detail).name="Overhead cupboard handle";
+      }
       break;
     }
     case "splashback": {

@@ -109,11 +109,13 @@ def _wall_faces(lines: list[tuple[float, float, float]], mm_per_pt: float) -> li
     return faces
 
 
-def walls_in_a_wall_pen(drawings: Sequence[Mapping[str, Any]], *, mm_per_pt: float) -> list[Any] | None:
-    """The drawings with the walls' two faces added in the weight walls are usually drawn, or None where the sheet has its own pens."""
+def walls_in_a_wall_pen(drawings: Sequence[Mapping[str, Any]], *, mm_per_pt: float, no_walls_found: bool = False) -> list[Any] | None:
+    """The drawings with the walls' two faces added in the weight walls are usually drawn, or None where the sheet has its own pens.
+
+    ``no_walls_found``: the sheet was read and gave none, so its faces are looked for whatever pen they are in."""
     import fitz
 
-    if not mm_per_pt or not drawn_in_one_weight(drawings):
+    if not mm_per_pt or not (no_walls_found or drawn_in_one_weight(drawings)):
         return None
     lines = _straight_lines(drawings)
     added = []

@@ -28,7 +28,9 @@ _CENT = Decimal("0.01")
 _HUNDRED = Decimal("100")
 
 _ROOF_PITCH_RE = re.compile(
-    r"(?:ROOF\s+SHEETING\s*@?\s*|PITCH\s*[:=@]?\s*|@\s*)(\d{1,2}(?:\.\d+)?)\s*(?:°|DEG(?:REES?)?)(?:\s*PITCH)?",
+    r"(?:ROOF\s+SHEETING\s*@?\s*|PITCH\s*[:=@]?\s*|@\s*)(\d{1,2}(?:\.\d+)?)\s*(?:[°º]|DEG(?:REES?)?)(?:\s*PITCH)?"
+    # "Roof @ 3o Pitch", "30° initial pitch": the degree sign may be typed as a letter o, but only where the word follows
+    r"|(?<![\d.])(\d{1,2}(?:\.\d+)?)\s*(?:[°ºo]|DEG(?:REES?)?)\s*(?:INITIAL\s+|ROOF\s+)?PITCH",
     re.IGNORECASE,
 )
 _ROOF_MATERIAL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -599,6 +601,13 @@ def extract_and_measure_roof_exterior_envelope(
                 eave_overhang_mm, eave_basis = line, "broken_roof_line_on_the_floor_plan"
             elif line is not None and abs(line - eave_overhang_mm) > 10:
                 eave_overhang_mm = _eave_size_on_the_line(doc, elev_sec_pages, line) or eave_overhang_mm
+        from pb_plan_questions import ENTERED, entered_roof
+
+        answered = {} if drawn_roof else entered_roof()          # what the estimator said, used only where the drawings say nothing
+        roof_entered: dict[str, Any] = {}
+        if eave_overhang_mm is None and "eaves_mm" in answered:
+            eave_overhang_mm, eave_basis = int(answered["eaves_mm"]), ENTERED
+            roof_entered["eaves_mm"] = eave_overhang_mm
         # Prefer roof plan for downpipe count, fallback to floor plan then other sheets
         dp_priority = list(roof_pages) + [floor_plan_page_index] + [
             i for i in all_pages if i not in roof_pages and i != floor_plan_page_index
@@ -620,7 +629,7 @@ def extract_and_measure_roof_exterior_envelope(
             ocr_lines = [line for line in ocr_lines if line]
             for text in [flat_txt, *ocr_lines]:
                 for m in _ROOF_PITCH_RE.finditer(text):
-                    val = round(float(m.group(1)), 1)
+                    val = round(float(m.group(1) or m.group(2)), 1)
                     if 1.0 <= val <= 55.0:
                         pitches_found[val] += 1
             for name, pat in _ROOF_MATERIAL_PATTERNS:
@@ -735,6 +744,8 @@ def extract_and_measure_roof_exterior_envelope(
         main_pitch = by_area.most_common(1)[0][0] if by_area else None
     if main_pitch is None and pitches_found:
         main_pitch = max(pitches_found.keys())
+    if main_pitch is None and "pitch_deg" in answered:
+        main_pitch = roof_entered["pitch_deg"] = float(answered["pitch_deg"])
     if outer_wall_unread:     # rooms joined across their walls are not the building's outline
         building_env_m2 = building_perim_m = 0.0
         roof_plan_area_m2 = eaves_soffit_area_m2 = fascia_lm = gutter_lm = None
@@ -772,6 +783,8 @@ def extract_and_measure_roof_exterior_envelope(
 
     # Gables kept strictly separate from roof sheeting — NEVER fabricate gables if none are evidenced
     gable_evidenced = len(gable_mentions) > 0
+    if not gable_evidenced and "shape" in answered:
+        roof_entered["shape"] = answered["shape"]
     gable_wall_area_m2 = 0.0 if not gable_evidenced else None
     gable_status = "NO_GABLES_EVIDENCED_HIP_OR_SKILLION" if not gable_evidenced else "GABLE_EVIDENCE_REQUIRES_ELEVATION_SPAN_BINDING"
 
@@ -779,6 +792,12 @@ def extract_and_measure_roof_exterior_envelope(
     downpipe_drop_lm = round(downpipe_count * wall_h_m, 3) if (downpipe_count > 0 and wall_h_m) else None
 
     primary_cladding = external_cladding_specs.most_common(1)[0][0] if external_cladding_specs else "unspecified_external_cladding"
+    cladding_basis = None
+    if not external_cladding_specs:
+        from pb_plan_questions import entered_outside_walls
+
+        if said_walls := entered_outside_walls():
+            primary_cladding, cladding_basis = said_walls, ENTERED
     primary_roof_mat = roof_materials.most_common(1)[0][0] if roof_materials else "unspecified_roof_sheeting"
     primary_gutter_spec = fascia_gutter_specs.most_common(1)[0][0] if fascia_gutter_specs else "unspecified_fascia_gutter"
     primary_soffit_spec = soffit_specs.most_common(1)[0][0] if soffit_specs else "unspecified_soffit_lining"
@@ -860,14 +879,14 @@ def extract_and_measure_roof_exterior_envelope(
         "geometry_authority": "PROVISIONAL_ENVELOPE_ESTIMATE",
         "quantity_authorized": False,
     }
-    if scale_m and room_polys and roof_plan_area_m2 and isinstance(main_pitch, (int, float)) and 0 < main_pitch < 65:
+    if scale_m and room_polys and roof_plan_area_m2 and isinstance(main_pitch, (int, float)) and 0 < main_pitch < 65 and roof_entered.get("shape") not in ("flat", "skillion"):
         complex_roof = reconstruct_complex_roof_sections(
             roof_env,
             scale_m_per_pt=scale_m,
             main_pitch_degrees=float(main_pitch),
             secondary_pitch_degrees=float(secondary_pitches[0]) if secondary_pitches else None,
             outdoor_covered_areas=outdoor_covered_areas,
-            gable_evidenced=gable_evidenced,
+            gable_evidenced=gable_evidenced or roof_entered.get("shape") == "gable",
         )
 
     from pb_residential_roof_parts import labels_on_the_roof, printed_centres
@@ -896,6 +915,7 @@ def extract_and_measure_roof_exterior_envelope(
                 "no_roof_evidence_on_sheets" if not roof_read else "eaves_line" if eave_overhang_mm else "wall_line_eave_not_read"
             ),
             "roof_plan_reading": drawn_roof,
+            **({"roof_entered": roof_entered} if roof_entered else {}),
             "roof_area_table": roof_table,
             "roof_outline_basis": (
                 "roof_plan" if drawn_roof else
@@ -947,6 +967,7 @@ def extract_and_measure_roof_exterior_envelope(
             "acknowledged": external_wall_net_area_m2 is not None or bool(external_cladding_specs),
             "status": "MEASURED" if external_wall_net_area_m2 is not None else "ACKNOWLEDGED_PARTIAL",
             "primary_cladding_system": primary_cladding,
+            **({"cladding_basis": cladding_basis} if cladding_basis else {}),
             "all_detected_cladding_systems": dict(sorted(external_cladding_specs.items())),
             "source_callouts": cladding_callouts,
             "external_wall_gross_area_m2": external_wall_gross_area_m2,

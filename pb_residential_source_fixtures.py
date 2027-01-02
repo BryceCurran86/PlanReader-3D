@@ -724,17 +724,38 @@ def filled_walls(drawings: Any, room_polys: list[Polygon], mm_per_pt: float) -> 
     return out
 
 
+def words_read_both_ways(native: Any, ocr: Any) -> list[Any]:
+    """The words a sheet holds as text, and those it only draws, read off its picture, where no text already stands."""
+    if not ocr or len(native or ()) < 10:
+        return list(ocr or native or ())
+    cells: dict[tuple[int, int], list[Any]] = {}
+    for w in native:
+        for i in range(int(w[0] // 40), int(w[2] // 40) + 1):
+            for j in range(int(w[1] // 40), int(w[3] // 40) + 1):
+                cells.setdefault((i, j), []).append(w)
+    bare = [w for w in ocr if not any(n[0] < w[2] + 1 and n[2] > w[0] - 1 and n[1] < w[3] + 1 and n[3] > w[1] - 1
+                                      for i in range(int(w[0] // 40), int(w[2] // 40) + 1) for j in range(int(w[1] // 40), int(w[3] // 40) + 1) for n in cells.get((i, j), ()))]
+    return [*native, *bare]
+
+
 def fixtures_drawn_on(page: Any, regions: Any, mm_per_pt: float, walls: Any = None, ocr_words: Any = None) -> list[dict[str, Any]]:
     """What the plan draws in its kitchens, bathrooms and laundries."""
     from pb_residential_drawn_fixtures import drawn_fixtures
     from pb_shared_native_vector_inventory import shared_native_drawings
 
+    from pb_residential_picture_fittings import drawings_of_fittings
+
     native_words = page.get_text("words")
-    return drawn_fixtures(
-        shared_native_drawings(page), regions, mm_per_pt=mm_per_pt, page=page,
-        walls=[(w.get("start_pdf_pts") or w.get("start"), w.get("end_pdf_pts") or w.get("end"), w.get("thickness_mm") or 0.0) for w in walls or ()],
-        words=native_words if len(native_words) >= 10 or not ocr_words else ocr_words,
-    )
+    traced = drawings_of_fittings(page, regions, native_words, mm_per_pt=mm_per_pt)
+    from pb_residential_angled_fittings import fittings_at_every_angle
+
+    def read(drawings, rooms, its_walls, words, square):
+        return drawn_fixtures(drawings, rooms, mm_per_pt=mm_per_pt, page=None if traced or not square else page, pictured=bool(traced), walls=its_walls, words=words)
+
+    return fittings_at_every_angle(
+        regions, traced or shared_native_drawings(page),
+        [(w.get("start_pdf_pts") or w.get("start"), w.get("end_pdf_pts") or w.get("end"), w.get("thickness_mm") or 0.0) for w in walls or ()],
+        words_read_both_ways(native_words, ocr_words), float(mm_per_pt), read)
 
 
 def extract_source_fixtures_and_electrical(

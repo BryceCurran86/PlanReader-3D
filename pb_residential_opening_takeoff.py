@@ -49,7 +49,10 @@ def doors_by_their_schedule(openings: Sequence[Mapping[str, Any]], schedule: Map
 
 
 def is_glazed(o: Mapping[str, Any]) -> bool:
-    kind = _kind(o)
+    """A door that slides between two rooms is a robe's, a laundry's or an ensuite's panel: glass only where the plans say so."""
+    kind, said = _kind(o), o.get("schedule") or {}
+    if kind == "sliding_door" and o.get("wall_location") == "internal" and not _on_the_shared_lobby(o):
+        return bool(said.get("leaf") == "glazed" or said.get("glass") or o.get("glazing_type"))
     return kind == "window" or kind in GLASS_DOORS or kind in ("door", "hinged_door") and (o.get("schedule") or {}).get("leaf") == "glazed"
 
 

@@ -35,6 +35,8 @@ MIN_LIVING_SPACE_M2 = 4.5      # a king size mattress is 3.7 m2, and no bedroom 
 _LIVED_IN_RE = re.compile(r"\b(?:BED\s?(?:ROOM)?|MASTER|LIVING|LOUNGE|DINING|FAMILY|RUMPUS|MEALS|SITTING)\b(?!.*\b(?:ROBE|ENS|BATH|W\.?I\.?R)\b)", re.IGNORECASE)
 SKIN_MM = 150.0
 MAX_ROOM_M2 = 150.0
+MAX_GARAGE_M2 = 400.0                  # a garage for boats and trucks, with a garage door in its own wall
+_GARAGE_NAME_RE = re.compile(r"^(?:GARAGES?|WORKSHOP)\b(?!\s+(?:ENTRY|DOORS?|OVER|BELOW))", re.IGNORECASE)
 
 
 NOTE_ABOUT_A_ROOM_RE = re.compile(r"\b(?:WALLS?|TO|ABOVE|HIGH|FOR|CEILINGS?|SPECIFICATIONS?|SCHEDULES?|DETAILS?|LEGEND|NOTES?)\b", re.IGNORECASE)      # "BATH WALL TILES TO 1200 HIGH" and "STAIR SPECIFICATION" name no room
@@ -64,7 +66,7 @@ def lettering_is_drawn(words: Sequence[Sequence[Any]], box: Sequence[float]) -> 
 
 
 _SHORT_FOR = ((re.compile(r"\bW/C\b"), "WC"), (re.compile(r"\bBATHRM\b"), "BATHROOM"), (re.compile(r"\bBEDRM\b"), "BEDROOM"), (re.compile(r"\bBALC\b\.?"), "BALCONY"),
-              (re.compile(r"\bTOI\b\.?"), "TOILET"), (re.compile(r"\bLOUNG\b"), "LOUNGE"), (re.compile(r"^FLEXIBLE$"), "FLEXIBLE ROOM"),
+              (re.compile(r"\bTOI\b\.?"), "TOILET"), (re.compile(r"\bLAUND?\b\.?"), "LAUNDRY"), (re.compile(r"\bLOUNG\b"), "LOUNGE"), (re.compile(r"^FLEXIBLE$"), "FLEXIBLE ROOM"),
               (re.compile(r"\bP['\u2019\u00b4]?W?DR\b['\u2019\u00b4]?|\bPWDR?\b"), "POWDER"), (re.compile(r"\bP['\u2019\u00b4]?TRY\b"), "PANTRY"),
               (re.compile(r"\bWET\s+RM\b\.?"), "WET ROOM"), (re.compile(r"\bSCUL\b\.?"), "SCULLERY"), (re.compile(r"\bW\.\s?C\b\.?"), "WC"))
 
@@ -340,7 +342,7 @@ def wall_cells(drawings, openings, *, mm_per_pt: float, wall_stroke_pt: float, r
 
     A space narrower than a room counts when ``names`` prints a cupboard's name in it."""
     import shapely
-    from shapely.geometry import Point
+    from shapely.geometry import Point, box
     from shapely.ops import polygonize, unary_union
 
     from pb_residential_angled_walls import angled_faces
@@ -360,10 +362,13 @@ def wall_cells(drawings, openings, *, mm_per_pt: float, wall_stroke_pt: float, r
     half, m2 = MIN_ROOM_WIDTH_MM / 2.0 / mm_per_pt, (mm_per_pt / 1000.0) ** 2
     cupboards = [Point(x, y) for text, x, y in names if CUPBOARD_RE.match(text)]
     narrow = MIN_CUPBOARD_WIDTH_MM / 2.0 / mm_per_pt
+    garages = [Point(x, y) for text, x, y in names if _GARAGE_NAME_RE.match(text)]
+    bays = [box(*(float(v) for v in o["bounds_pdf_pts"])) for o in openings or () if o.get("opening_category") == "garage_door" and len(o.get("bounds_pdf_pts") or ()) == 4]
     return [c for c in spaces
             if MIN_ROOM_M2 <= c.area * m2 <= MAX_ROOM_M2 and not c.buffer(-half, join_style=2).is_empty
             or MIN_CUPBOARD_M2 <= c.area * m2 <= MAX_ROOM_M2 and any(c.contains(p) for p in cupboards)
-            and not c.buffer(-narrow, join_style=2).is_empty]
+            and not c.buffer(-narrow, join_style=2).is_empty
+            or MAX_ROOM_M2 < c.area * m2 <= MAX_GARAGE_M2 and any(c.contains(p) for p in garages) and any(c.distance(b) * mm_per_pt <= SOLID_TOUCH_MM for b in bays)]
 
 
 def named_rooms_left_inside(outer_wall, regions, names, drawings, openings, *, mm_per_pt: float, wall_stroke_pt: float, finishes=()) -> list[dict[str, Any]]:
@@ -865,7 +870,7 @@ def standing_clear_of_the_house(room, outer_wall, *, mm_per_pt: float) -> bool:
 
 
 def rooms_behind_wall_gaps(regions, drawings, openings, names, pattern, *, mm_per_pt: float, wall_stroke_pt: float, region_of_interest=None,
-                           outer_wall=None, finishes=()) -> list[dict[str, Any]]:
+                           outer_wall=None, finishes=(), wanted=None) -> list[dict[str, Any]]:
     """Rooms whose name is printed but whose walls did not close: the wall lines are carried across the gap, and skew walls are taken in.
 
     Only floor no other room has, and only where one of the names left over is printed, becomes a room.
@@ -881,7 +886,8 @@ def rooms_behind_wall_gaps(regions, drawings, openings, names, pattern, *, mm_pe
     half, m2 = MIN_ROOM_WIDTH_MM / 2.0 / mm_per_pt, (mm_per_pt / 1000.0) ** 2
     out: list[dict[str, Any]] = []
     for corners in (False, True):
-        missing = set(room_names_without_a_room([*regions, *out], names, pattern, mm_per_pt=mm_per_pt, outer_wall=outer_wall, past_the_wall=False))
+        missing = set(room_names_without_a_room([*regions, *out], names, pattern, mm_per_pt=mm_per_pt, outer_wall=outer_wall, past_the_wall=False)) if wanted is None else {
+            t for t in wanted if not any(t in o["labels"] for o in out)}
         if not missing or not 4 <= len(plain) + len(angled) <= MAX_GAP_LINES:
             break
         lines = (_corners_closed(plain, GAP_REACH_MM, mm_per_pt) if corners else _gaps_closed(plain, GAP_REACH_MM, mm_per_pt)) + angled
@@ -898,6 +904,50 @@ def rooms_behind_wall_gaps(regions, drawings, openings, names, pattern, *, mm_pe
                         "area_m2": round(c.area * m2, 3), "polygon_pdf_pts": [[round(x, 3), round(y, 3)] for x, y in c.exterior.coords[:-1]],
                         "interior_hole_rings_pdf_pts": [], "holes_pdf_pts": [], "finish_hints": list(dict.fromkeys(near)),
                         "room_basis": "wall_lines_carried_across_an_unread_gap"})
+    return out
+
+
+_PRIVATE_ROOM_RE = re.compile(r"\b(?:BED(?:ROOM)?|STUDY)\b", re.IGNORECASE)
+PRIVATE_ROOMS_APART_MM = 2000.0
+INSIDE_A_WALL_MM = 180.0
+
+
+def bedrooms_parted(regions, drawings, openings, names, pattern, *, mm_per_pt: float, wall_stroke_pt: float, region_of_interest=None, finishes=()) -> list[dict[str, Any]]:
+    """A space that closed round two or more bedrooms and the hall between them is parted along the lines of its own walls.
+
+    Nothing is added or lost: each room is a part of that space, and what is left of it is the hall. Every bedroom must be found, or it stays whole."""
+    from shapely.geometry import Point, Polygon
+    from shapely.ops import unary_union
+
+    m2, out = (mm_per_pt / 1000.0) ** 2, []
+    for r in regions:
+        ring = r.get("polygon_pdf_pts") or ()
+        whole = Polygon(ring, r.get("interior_hole_rings_pdf_pts") or ()).buffer(0) if len(ring) >= 3 else Polygon()
+        inside = [(t, x, y) for t, x, y in names if _PRIVATE_ROOM_RE.search(t) and whole.contains(Point(x, y))]
+        private = [n for k, n in enumerate(inside) if all(math.dist(n[1:3], o[1:3]) * mm_per_pt >= PRIVATE_ROOMS_APART_MM for o in inside[:k])]
+        if r.get("role") != "named_region" or len(private) < 2 or len({n[0] for n in private}) < len(private):
+            out.append(r)
+            continue
+        others = [o for o in regions if o is not r]
+        parts = [q for q in rooms_behind_wall_gaps(others, drawings, openings, private, pattern, mm_per_pt=mm_per_pt, wall_stroke_pt=wall_stroke_pt, region_of_interest=region_of_interest, finishes=finishes,
+                                                   wanted=[n[0] for n in private])
+                 if len(q["labels"]) == 1]
+        shapes = [Polygon(q["polygon_pdf_pts"]).buffer(0).intersection(whole) for q in parts]
+        rest = whole.difference(unary_union(shapes).buffer(1.0 / mm_per_pt, join_style=2)) if shapes else whole
+        slim = INSIDE_A_WALL_MM / 2.0 / mm_per_pt                    # the space ran on into the walls beside it: no floor is that narrow
+        rest = rest.buffer(-slim, join_style=2).buffer(slim, join_style=2).intersection(rest)
+        rest = max(getattr(rest, "geoms", [rest]), key=lambda g: g.area)
+        if ({q["labels"][0] for q in parts} != {n[0] for n in private} or rest.area * m2 < MIN_ROOM_M2
+                or any(s.geom_type != "Polygon" or s.area < 0.97 * Polygon(q["polygon_pdf_pts"]).area for s, q in zip(shapes, parts))):
+            out.append(r)
+            continue
+        left = [t for t in dict.fromkeys(t for t, x, y in names if rest.contains(Point(x, y))) if t in (r.get("labels") or ())]
+        named = {k: v for k, v in r.items() if k not in ("labels", "display_name", "role", "area_m2", "polygon_pdf_pts", "interior_hole_rings_pdf_pts", "holes_pdf_pts", "room_basis", "region_id", "finish_hints")}
+        rings = [[[round(x, 3), round(y, 3)] for x, y in h.coords[:-1]] for h in rest.interiors]
+        out.append({**named, "region_id": r["region_id"], "labels": left, "display_name": " / ".join(left[:4]) or "HALL (no name on plan)", "role": "named_region",
+                    "area_m2": round(rest.area * m2, 3), "polygon_pdf_pts": [[round(x, 3), round(y, 3)] for x, y in rest.exterior.coords[:-1]],
+                    "interior_hole_rings_pdf_pts": rings, "holes_pdf_pts": rings, "finish_hints": [], "room_basis": "what_its_bedrooms_left"})
+        out += [dict(q, region_id=f"{r['region_id']}-part-{k}", room_basis="parted_along_its_own_wall_lines") for k, q in enumerate(parts, 1)]
     return out
 
 
@@ -1228,6 +1278,38 @@ def _is_a_bench(cell, mm_per_pt: float) -> bool:
             and 0.4 * whole <= cell.area <= 0.97 * whole and not cell.buffer(-WIDER_THAN_A_PARTITION_MM / 2.0 / mm_per_pt, join_style=2).is_empty)
 
 
+MOST_GAINED_SHARE = 0.35
+
+
+def shared_once_named(regions, share_out, lifts=()) -> list[dict[str, Any]]:
+    """The floor shared out again once doors have named more rooms: to the rooms they named, to wet rooms, and a little to any other.
+
+    Not where the rooms were closed by painted walls or a lift was found: what is left over there is wall, lift and duct."""
+    from shapely.geometry import Polygon
+    from shapely.ops import unary_union
+
+    before = [dict(r) for r in regions]
+    if lifts or any("painted_walls" in str(r.get("room_basis") or "") for r in before):
+        return before
+    shape = lambda r: Polygon(r["polygon_pdf_pts"]).buffer(0) if len(r.get("polygon_pdf_pts") or ()) >= 3 else Polygon()
+    after = {str(r.get("region_id")): r for r in share_out(before)}
+    out, grown = [], []
+    for r in before:
+        new = after.get(str(r.get("region_id")))
+        if r.get("role") != "named_region" or new is None:
+            out.append(r)
+            continue
+        was, now = float(r.get("area_m2") or 0.0), float(new.get("area_m2") or 0.0)
+        name = str(r.get("display_name") or "")
+        if now > was and (r.get("name_basis") == "a_door_opens_into_it" or _WASHED_IN_RE.search(name) or now - was <= MOST_GAINED_SHARE * was):
+            out.append(new)
+            grown.append(shape(new))
+        else:
+            out.append(r)
+    taken = unary_union(grown) if grown else Polygon()
+    return [r for r in out if r.get("role") != "unclassified_enclosed_region" or shape(r).is_empty or shape(r).intersection(taken).area < 0.5 * shape(r).area]
+
+
 def floor_given_to_its_rooms(outer_wall, regions, words, drawings, openings, *, mm_per_pt: float, wall_stroke_pt: float, solid_walls=(), stairs=(),
                              keep=(), names=()) -> list[dict[str, Any]]:
     """The regions, with the floor inside the outer wall that no room reached given to the room it lies open to.
@@ -1364,6 +1446,26 @@ def floor_given_to_its_rooms(outer_wall, regions, words, drawings, openings, *, 
             printed = list(dict.fromkeys(SHORT_CUPBOARD_NAMES[t] for w in words or () if (t := str(w[4]).strip().upper().rstrip(".,")) in SHORT_CUPBOARD_NAMES
                                          and piece.contains(Point((float(w[0]) + float(w[2])) / 2.0, (float(w[1]) + float(w[3])) / 2.0))))
             if piece.area * m2 > MAX_CUPBOARD_M2 and printed in ([], ["FRIDGE SPACE"]):       # FR on a floor that size is a fire rating
+                if _rooms_opening_into(piece, openings, [(s, r) for s, r in zip(shapes, out)], mm) >= HALL_DOORWAYS and not any(
+                        NOT_FLOOR_RE.search(str(w[4])) and piece.contains(Point((float(w[0]) + float(w[2])) / 2.0, (float(w[1]) + float(w[3])) / 2.0)) for w in words or ()):
+                    made += 1
+                    shapes.append(piece)
+                    out.append({"region_id": f"hall-left-region-{made}", "labels": ["HALL"], "display_name": "HALL (no name on plan)", "role": "named_region",
+                                "area_m2": round(piece.area * m2, 3), "polygon_pdf_pts": [[round(x, 3), round(y, 3)] for x, y in piece.exterior.coords[:-1]],
+                                "interior_hole_rings_pdf_pts": [[[round(x, 3), round(y, 3)] for x, y in h.coords[:-1]] for h in piece.interiors],
+                                "holes_pdf_pts": [], "finish_hints": [], "name_basis": "three_or_more_doorways_open_into_it", "room_basis": "named_space_left_inside_the_outer_wall"})
+                continue
+            around = piece.buffer(330.0 * mm, join_style=2).difference(piece.buffer(200.0 * mm, join_style=2))
+            host = next((k for k, room in enumerate(shapes) if not room.is_empty and around.intersection(room).area >= 0.97 * around.area), None)
+            if host is None and not printed and any(around.intersection(Polygon(s.exterior)).area >= 0.97 * around.area for s in nameless.values() if s.geom_type == "Polygon" and not s.is_empty):
+                continue
+            if host is not None and not printed:                    # floor on every side: a table, and the floor runs on under it
+                room = shapes[host]
+                one = Polygon(room.exterior, [h for h in room.interiors if not Polygon(h).buffer(gap).contains(piece)])
+                if one.area > room.area:
+                    shapes[host] = one
+                    out[host].update(area_m2=round(one.area * m2, 3), polygon_pdf_pts=[[round(x, 3), round(y, 3)] for x, y in one.exterior.coords[:-1]],
+                                     interior_hole_rings_pdf_pts=[[[round(x, 3), round(y, 3)] for x, y in h.coords[:-1]] for h in one.interiors])
                 continue
             made += 1
             name = " / ".join(printed) or "CUPBOARD (no name on plan)"
@@ -1383,6 +1485,29 @@ def floor_given_to_its_rooms(outer_wall, regions, words, drawings, openings, *, 
 
 
 HALL_DOORWAYS = 3
+
+
+def _rooms_opening_into(piece, openings, rooms, mm: float) -> int:
+    """How many named indoor rooms have a door of their own onto this floor."""
+    from shapely.geometry import box
+
+    from pb_residential_wall_envelope import OUTDOOR_SPACE_RE
+
+    near, seen = 200.0 * mm, set()
+    for o in openings or ():
+        if len(o.get("bounds_pdf_pts") or ()) != 4 or o.get("opening_category") not in ("door", "hinged_door", "cavity_slider", "sliding_door", "open_passage"):
+            continue
+        b = [float(v) for v in o["bounds_pdf_pts"]]
+        k = 0 if b[2] - b[0] >= b[3] - b[1] else 1
+        mid, long = (b[k] + b[k + 2]) / 2.0, (b[k + 2] - b[k]) / 4.0
+        across = [(mid - long, b[1] - near, mid + long, b[3] + near), (b[0] - near, mid - long, b[2] + near, mid + long)][k]
+        at = box(*across)                          # straight through it, not round its ends
+        if at.intersects(piece):
+            seen |= {n for n, (shape, r) in enumerate(rooms) if not shape.is_empty and r.get("role") == "named_region" and at.intersects(shape)
+                     and not OUTDOOR_SPACE_RE.search(str(r.get("display_name") or ""))}
+    return len(seen)
+
+
 HALL_CUPBOARD_RE = re.compile(r"^(?:LINEN|BROOM)(?:\s+(?:CUPBOARD|CPD))?$")
 THINNEST_WALL_MM = 40.0
 
