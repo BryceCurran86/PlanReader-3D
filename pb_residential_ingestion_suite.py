@@ -2583,6 +2583,8 @@ def trace_outlined_vector_floor_plan(
         from pb_residential_source_fixtures import fixtures_drawn_on
         regions = named_by_what_is_drawn(regions, [*(native_words or ()), *(w[:5] for w in ocr_words or ())],
                                          lambda rooms: fixtures_drawn_on(page, rooms, mm_per_pt, None, ocr_words))
+        from pb_residential_shower_corners import showers_given_back
+        regions = showers_given_back(regions, drw, mm_per_pt=mm_per_pt)
         regions = corrected_rooms(regions, page_index, mm_per_pt)
         from pb_residential_garage_door_boxes import garage_doors_shown_raised
         raised = garage_doors_shown_raised(drw, regions, drawn_openings.get("openings") or (), exterior_wall_envelope, mm_per_pt=mm_per_pt)
