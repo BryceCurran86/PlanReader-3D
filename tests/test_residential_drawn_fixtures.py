@@ -277,5 +277,8 @@ def test_a_basin_by_a_toilet_in_a_room_with_no_name_is_a_vanity_and_a_tub_in_a_s
     beside = kinds([*bench, *pan], bare, (6000, 5000))
     assert "vanity" in beside and "kitchen_sink" not in beside
     assert "laundry_cabinet" in kinds(bench, bare, (2600, 2600)), "a small room of its own"
+    ldy = [(pt(1200), pt(200), pt(1400), pt(350), "LDY", 0, 0, 0)]
+    assert "laundry_cabinet" in {f["kind"] for f in read([*bench, *pan], [room("LIVING / ENTRY", 0, 0, 6000, 5000)], (6000, 5000), ldy)}
+    assert "vanity" not in kinds([*bench, *pan], "GARDEN", (6000, 5000)), "trees are drawn in rings too"
     assert "kitchen_bench" in kinds(bench, bare, (6000, 5000)), "an open room with no toilet keeps its kitchen sink"
     assert "kitchen_bench" in kinds([*bench, *pan], "KITCHEN", (6000, 5000)), "the plan's own name stands"
