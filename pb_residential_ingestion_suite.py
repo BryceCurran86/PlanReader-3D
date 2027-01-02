@@ -738,7 +738,7 @@ def diff_ordered_geometry_revisions(
 # ---------------------------------------------------------------------------
 _OUTLINED_ROOM_RE = re.compile(
     r"\b(MASTER(?:\s*BED(?:ROOM)?)?|M\.?P\.?R\b\.?|MULTI[\s-]?PURPOSE|BED(?:ROOM)?\s*\d?|LIVING|DINING|FAMILY|MEALS|KITCHEN|KIT\b|LOUNGE?|"
-    r"BATH(?:ROOM|RM)?|ENS(?:UITE)?|W[./]?C\.?|TOI(?:LET)?|POWDER|P['\u2019\u00b4]?W?DR|PWDR?|WET\s+R(?:OO)?M|SCUL(?:LERY)?|SUN\s*ROOM|LAUN(?:D(?:RY)?)?|L['\u2019]?DRY|"
+    r"BATH(?:ROOM|RM)?|ENS(?:UITE)?|W[./]?C\.?|TOI(?:LET)?|POWDER|P['\u2019\u00b4]?W?DR|PWDR?|WET\s+R(?:OO)?M|SCUL(?:LERY)?|SUN\s*ROOM|LAUN(?:D(?:RY)?)?(?![A-Z]*[\s-]*CHUTE)|L['\u2019]?DRY|"
     r"GARAGE|CARPORT|PORCH|POR|ALFRESCO|PATIO|VERANDAH|DECK|BALCONY|BALC|"
     r"ENTERTAINMENT(?!\s+UNIT)|OFFICE(?!\s+(?:DESK|USE))|RECEPTION|"
     r"PANTRY|P['\u2019\u00b4]?TRY|W\.?I\.?P\.?|W\.?I\.?R\.?|W\.?I\.?L\.?|W\.?I\.?W\.?|ROBE|LINEN|STORE|STORAGE|STUDY|MEDIA|RUMPUS|ACTIVITY|"
