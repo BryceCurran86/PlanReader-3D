@@ -982,14 +982,18 @@ def create_vr_handler(
                         "grand_total_inc_gst": float(recalc.get("grand_total_inc_gst") or 0.0),
                         "trades": list(recalc.get("lines") or []),
                     }
+                    # The database first: if it cannot be reached, say so, or the builder thinks the house was sent.
+                    try:
+                        synced = publish_vr_handoff_to_jobhub_db(job_record)
+                    except Exception as exc:
+                        print(f"[VR-SUITE] JobHub handoff failed: {type(exc).__name__}", flush=True)
+                        self._send_json(503, {"error": "JobHub could not be reached, so nothing was sent. Try again in a minute."})
+                        return
                     jh_dir = VR_WORKSPACES_ROOT.parent / "jobhub_handoffs"
                     jh_dir.mkdir(parents=True, exist_ok=True)
                     with (jh_dir / "jobs.jsonl").open("a", encoding="utf-8") as fh:
                         fh.write(json.dumps(job_record, ensure_ascii=False) + "\n")
-                    try:
-                        job_record["db_synced"] = publish_vr_handoff_to_jobhub_db(job_record)
-                    except Exception:
-                        job_record["db_synced"] = False
+                    job_record["db_synced"] = synced
                     self._send_json(200, job_record)
                 except Exception as exc:
                     self._send_json(400, {"error": str(exc)})

@@ -265,3 +265,23 @@ def test_publish_vr_handoff_to_jobhub_db_inserts_into_postgres_queue(monkeypatch
     assert committed == [True]
     assert any("CREATE TABLE IF NOT EXISTS planreader_vr_handoffs" in sql for sql, _ in executed)
     assert any("INSERT INTO planreader_vr_handoffs" in sql and params[0] == "JH-HOUSE-001" and params[1] == 7 for sql, params in executed)
+
+
+def test_a_house_that_could_not_reach_jobhub_is_not_reported_as_sent(online, monkeypatch):
+    import pb_vr_local_suite_server as vr
+
+    def unreachable(_record):
+        raise OSError("no database")
+
+    draft = {"geometry": {"walls": [], "ceilings": [], "designStoreys": [], "floorFinishRegions": []}, "shell": {"roof": "off"}}
+    priced = {"lines": [], "subtotal_ex_gst": 0.0, "gst": 0.0, "grand_total_inc_gst": 0.0}
+    _, browser = online
+    made = vr.publish_workspace_to_local_vr("unsent", manifest=dict(HOUSE), design_draft=draft, base_live_costing=priced, organization_id=7, workspaces_root=vr.VR_WORKSPACES_ROOT)
+    builder = browser()
+    builder.get(_path(made["desktop_url"]))
+    queue = vr.VR_WORKSPACES_ROOT.parent / "jobhub_handoffs" / "jobs.jsonl"
+    before = queue.read_text(encoding="utf-8") if queue.exists() else ""
+    monkeypatch.setattr(vr, "publish_vr_handoff_to_jobhub_db", unreachable)
+    sent = builder.post(f"/api/editor/workspaces/{made['workspace_slug']}/publish-jobhub", json={"draft": draft})
+    assert sent.status_code == 503 and "nothing was sent" in sent.json()["error"]
+    assert (queue.read_text(encoding="utf-8") if queue.exists() else "") == before
