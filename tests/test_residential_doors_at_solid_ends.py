@@ -82,3 +82,33 @@ def test_what_stands_between_solid_ends_does_not_say_which_reading_saw_the_walls
     from pb_residential_doors_at_solid_ends import read_from_the_gaps
     found = {"openings": [{"detector": "wall_band_gap"}, {"detector": "swing_between_solid_wall_ends"}, {"evidence_basis": "panels_from_one_solid_wall_end_to_another"}]}
     assert read_from_the_gaps(found) == 1 and read_from_the_gaps({}) == 0
+
+
+def _gap_with(post=True, glass=True):
+    """A 1360 mm gap in a 360 wall: an 870 door hung at its far end, a post, and a side window."""
+    page = fitz.open().new_page(width=300, height=300)
+    at = lambda x, y: ((3000 + x) / MM, (3000 + y) / MM)
+    if post:
+        page.draw_line(at(490, 0), at(490, 360)), page.draw_line(at(465, 0), at(465, 360))
+    if glass:
+        page.draw_line(at(60, 320), at(430, 320))
+    arc = SwingArc(at(1340, 360), 850 / MM, at(490, 360), at(1340, 1210), 90.0, 7)
+    gap = {"opening_category": "open_passage", "axis": "horizontal", "bounds_pdf_pts": [*at(0, 0), *at(1360, 360)], "wall_thickness_mm": 360.0, "gap_width_mm": 1360.0}
+    return [gap], [arc], page.get_drawings()
+
+
+def test_a_door_and_its_side_window_in_one_gap_are_both_read():
+    from pb_residential_doors_at_solid_ends import doors_beside_their_side_window
+    gap, arcs, drawn = _gap_with()
+    door, light = doors_beside_their_side_window(gap, arcs, drawn, mm_per_pt=MM)
+    assert door["opening_category"] == "door" and abs(door["gap_width_mm"] - 870) < 5 and light["opening_category"] == "window" and abs(light["gap_width_mm"] - 465) < 5
+    for k in ({"post": False}, {"glass": False}):
+        gap, arcs, drawn = _gap_with(**k)
+        assert [o["opening_category"] for o in doors_beside_their_side_window(gap, arcs, drawn, mm_per_pt=MM)] == ["open_passage"]
+
+
+def test_a_swing_at_a_gap_nothing_was_read_in_is_still_a_missed_door():
+    gap, (arc,), _ = _gap_with()
+    left = [{"centre_pdf_pts": list(arc.centre), "swing_ends_pdf_pts": [list(arc.start), list(arc.end)], "reason": "wall_gap_wider_than_leaf_without_drawn_sidelight"}]
+    assert swings_accounted_for(left, gap, [], [], MM)[0]["reason"] == left[0]["reason"]
+    assert swings_accounted_for(left, [{**gap[0], "opening_category": "door"}], [], [], MM)[0]["reason"] == "opening_already_read"

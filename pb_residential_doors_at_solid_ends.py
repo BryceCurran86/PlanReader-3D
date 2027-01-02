@@ -155,6 +155,59 @@ def read_from_the_gaps(found: Mapping[str, Any]) -> int:
     return sum(o.get("detector") != "swing_between_solid_wall_ends" and o.get("evidence_basis") != "panels_from_one_solid_wall_end_to_another" for o in found.get("openings") or ())
 
 
+LIGHT_MM = (200.0, 1300.0)
+
+
+def doors_beside_their_side_window(openings: Sequence[Mapping[str, Any]], arcs: Sequence[Any], drawings: Sequence[Mapping[str, Any]], *, mm_per_pt: float) -> list[dict[str, Any]]:
+    """An open gap with a door hung at one end of it, a post drawn across the wall at the door's latch and glass along the rest, is a door and the window beside it."""
+    mm, out = float(mm_per_pt), []
+    lines = None
+    for o in openings:
+        b = [float(v) for v in o.get("bounds_pdf_pts") or ()]
+        if o.get("opening_category") != "open_passage" or len(b) != 4 or o.get("axis") not in ("horizontal", "vertical"):
+            out.append(dict(o))
+            continue
+        k = 0 if o["axis"] == "horizontal" else 1                  # the way the gap runs
+        lo, hi, near, far = b[k], b[k + 2], b[1 - k], b[3 - k]
+        fits = []
+        for a in arcs:
+            r, c = a.radius_pt, a.centre
+            if not LEAF_MM[0] <= r * mm <= LEAF_MM[1] or not near - 60.0 / mm <= c[1 - k] <= far + 60.0 / mm or not LIGHT_MM[0] <= (hi - lo - r) * mm <= LIGHT_MM[1]:
+                continue
+            for shut, leaf in ((a.start, a.end), (a.end, a.start)):
+                if abs(shut[1 - k] - c[1 - k]) > 0.08 * r:
+                    continue
+                if min(abs(c[k] - lo), abs(c[k] - hi)) * mm <= 90.0 and lo < shut[k] < hi:
+                    fits.append((a, shut, leaf))
+        if len(fits) != 1:
+            out.append(dict(o))
+            continue
+        a, shut, leaf = fits[0]
+        if lines is None:
+            lines = [(tuple(map(float, it[1])), tuple(map(float, it[2]))) for d in drawings for it in d.get("items") or () if it[0] == "l"]
+        at, low = shut[k], a.centre[k] > shut[k]                   # low: the window is at the gap's lower end
+        rest = (lo, at) if low else (at, hi)
+        posts = [p[k] for p, q in lines if abs(p[k] - q[k]) * mm <= 3.0 and abs(p[k] - at) * mm <= 60.0
+                 and min(max(p[1 - k], q[1 - k]), far) - max(min(p[1 - k], q[1 - k]), near) >= 0.8 * (far - near)]
+        glass = any(abs(p[1 - k] - q[1 - k]) * mm <= 3.0 and near + 20.0 / mm <= p[1 - k] <= far - 20.0 / mm
+                    and min(max(p[k], q[k]), rest[1]) - max(min(p[k], q[k]), rest[0]) >= 0.55 * (rest[1] - rest[0]) for p, q in lines)
+        if not posts or not glass:
+            out.append(dict(o))
+            continue
+        def piece(s0: float, s1: float, **more: Any) -> dict[str, Any]:
+            box = [s0, near, s1, far] if k == 0 else [near, s0, far, s1]
+            wide = round((s1 - s0) * mm, 1)
+            return {**{key: v for key, v in o.items() if key != "inner_line_intervals_pdf_pts"}, "bounds_pdf_pts": [round(v, 3) for v in box], "gap_width_mm": wide, "measured_opening_width_mm": wide,
+                    "evidence_basis": "a_door_and_its_side_window_in_one_gap", **more}
+
+        post = min(posts) if low else max(posts)
+        r3 = lambda p: [round(float(v), 3) for v in p]
+        out.append(piece(*((at, hi) if low else (lo, at)), kind="swing", gap_kind="swing", opening_category="door", hinge_pdf_pts=[r3(a.centre)],
+                         closed_line_pdf_pts=[r3(a.centre), r3(shut)], open_leaf_end_pdf_pts=[r3(leaf)], measured_leaf_width_mm=round(a.radius_pt * mm, 1), arc_path_indices=sorted(a.paths)))
+        out.append(piece(*((lo, post) if low else (post, hi)), kind="wall_gap_glazed", gap_kind="glazed", opening_category="window"))
+    return out
+
+
 def _on_the_arc(c: Sequence[float], ends: Sequence[Sequence[float]], share: float, r: float) -> Point:
     a0, a1 = (math.atan2(e[1] - c[1], e[0] - c[0]) for e in ends)
     at = a0 + ((a1 - a0 + math.pi) % (2 * math.pi) - math.pi) * share
@@ -171,7 +224,8 @@ def swings_accounted_for(abstained: Sequence[Mapping[str, Any]], openings: Seque
     shapes = _solid_shapes(drawings, mm_per_pt)
     tree = STRtree(shapes) if shapes else None
     said = [(str(w[4]).strip().upper(), ((float(w[0]) + float(w[2])) / 2.0, (float(w[1]) + float(w[3])) / 2.0)) for w in words]
-    boxes = [[float(v) for v in o["bounds_pdf_pts"]] for o in openings if o.get("bounds_pdf_pts") and o.get("axis") != "angled"]
+    # a gap with nothing read in it has not had its door read
+    boxes = [[float(v) for v in o["bounds_pdf_pts"]] for o in openings if o.get("bounds_pdf_pts") and o.get("axis") != "angled" and o.get("opening_category") != "open_passage"]
 
     def why(x: Mapping[str, Any]) -> str | None:
         c, ends = x["centre_pdf_pts"], x.get("swing_ends_pdf_pts")
@@ -207,4 +261,4 @@ def swings_accounted_for(abstained: Sequence[Mapping[str, Any]], openings: Seque
 
 NOT_MISSED = ("opening_already_read", "curve_of_a_wall", "gate", "mark_of_an_angle")
 
-__all__ = ["NOT_MISSED", "doors_at_solid_ends", "panels_at_solid_ends", "swings_accounted_for"]
+__all__ = ["NOT_MISSED", "doors_at_solid_ends", "doors_beside_their_side_window", "panels_at_solid_ends", "swings_accounted_for"]

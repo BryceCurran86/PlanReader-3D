@@ -2583,6 +2583,12 @@ def detect_drawn_plan_openings(
         from pb_residential_doors_at_solid_ends import panels_at_solid_ends
 
         others += panels_at_solid_ends(still_unnamed(unnamed_panels, [*(doors.get("openings") or ()), *others], mm_per_pt), drawings, [*words, *tag_words], mm_per_pt=mm_per_pt)
+    if mm_per_pt and (loose := [a for a in arcs if any(math.dist(a.centre, x["centre_pdf_pts"]) < 0.01 for x in abstained)]):
+        from pb_residential_doors_at_solid_ends import doors_beside_their_side_window
+
+        others = doors_beside_their_side_window(others, loose, drawings, mm_per_pt=mm_per_pt)
+        placed = [o["hinge_pdf_pts"][0] for o in others if o.get("evidence_basis") == "a_door_and_its_side_window_in_one_gap" and o.get("hinge_pdf_pts")]
+        abstained = [x for x in abstained if not any(math.dist(h, x["centre_pdf_pts"]) < 0.01 for h in placed)]
     for k, g in enumerate(others, 1):
         g["opening_id"] = f"gap-opening-{k:03d}"
     openings = list(doors.get("openings") or ()) + others
