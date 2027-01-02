@@ -190,3 +190,10 @@ def test_a_schedule_that_draws_each_window_gives_its_type_inside_the_frame():
     said = drawn_types(rows, tokens)
     assert {t: v.get("opens") for t, v in said.items()} == {"W2": "awning", "SD1": "sliding", "W1": "fixed", "D2": None}
     assert said["D2"]["leaf"] == "glazed" and "D1" not in said and "W9" not in said
+
+
+def test_a_door_sliding_between_two_rooms_is_glass_only_where_the_plans_say_so():
+    from pb_residential_opening_takeoff import is_glazed
+    inside = {"opening_category": "sliding_door", "wall_location": "internal", "adjacent_room_names": ["HALL", "L'DRY"]}
+    assert not is_glazed(inside) and is_glazed({**inside, "schedule": {"glass": "clear"}}) and is_glazed({**inside, "schedule": {"leaf": "glazed"}})
+    assert is_glazed({**inside, "wall_location": "external"}) and is_glazed({**inside, "opening_category": "window"})
