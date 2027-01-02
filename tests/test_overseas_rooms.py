@@ -163,3 +163,13 @@ def test_the_floor_goes_on_under_the_bath_but_not_into_a_cupboard_with_a_door():
     assert 1.0 < got["area_m2"] - region["area_m2"] < 2.3
     door = {"kind": "swing_door", "bounds_pdf_pts": [700, 60, 710, 140]}
     assert _rooms([region], lines, names=[("BATHROOM", 300, 200)], openings=[door])[0]["area_m2"] < region["area_m2"] + 0.5
+
+
+def test_a_studio_names_as_many_rooms_as_it_has_uses():
+    from pb_overseas_rooms import rooms_named_together
+
+    anchors = [{"name": "KITCHEN/DINING/LIVING", "cx": 5.0, "cy": 5.0}]
+    with plans_from("CA"):
+        assert rooms_named_together(anchors, [{"text": "WASHROOM", "cx": 50.0, "cy": 6.0}]) == 4
+    with plans_from("AU"):
+        assert rooms_named_together(anchors, []) == 0

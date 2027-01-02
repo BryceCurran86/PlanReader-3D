@@ -268,6 +268,7 @@ def sheets_in_millimetres(payload: bytes, country: Optional[str] = None) -> tupl
     """
     import fitz
 
+    from pb_overseas_drawn_titles import floor_plan_by_its_drawn_title
     from pb_overseas_room_names import known_name
     from pb_plan_drawn_twice_on_a_sheet import sizes_onto_the_named_plan
 
@@ -294,6 +295,8 @@ def sheets_in_millimetres(payload: bytes, country: Optional[str] = None) -> tupl
                 changed[page.number]["room_names"] = {names[id(line)]: " ".join(line["text"].split()).upper() for line, _new in again if id(line) in names}
             if page.number in in_feet and sizes_onto_the_named_plan(page, _lines(page), _is_a_room, _write):
                 changed[page.number]["plan_drawn_twice"] = True
+            elif page.number in in_feet and floor_plan_by_its_drawn_title(page, _lines(page), _is_a_room, _rewrite):
+                changed[page.number]["titles_drawn_as_lines"] = True
         return (doc.tobytes(garbage=3, deflate=True), changed) if changed else (payload, changed)
 
 

@@ -75,6 +75,11 @@ def names_in_drawn_lettering(anchors: Sequence[Mapping[str, Any]], tokens: Seque
     return out
 
 
+def rooms_named_together(anchors, tokens) -> int:
+    """How many rooms an overseas plan names, each of "KITCHEN/DINING/LIVING" counted: a studio has few names and many uses. None elsewhere."""
+    return len({part.strip() for name, _x, _y in names_in_drawn_lettering(anchors, tokens) for part in name.split("/") if part.strip()})
+
+
 def _own_pen(drawings, envelope, region_of_interest, mm_per_pt: float) -> list | None:
     """Where the walls were told by their two faces, furniture was told with them. The pen that drew the outside wall drew the others too."""
     from shapely.geometry import Polygon
@@ -351,4 +356,4 @@ def rooms_between_their_walls(regions: Sequence[Mapping[str, Any]], names: Seque
     return _with_the_floor_under_the_bath(new, spaces, printed, openings, mm_per_pt)
 
 
-__all__ = ["names_in_drawn_lettering", "openings_not_through_walls", "rooms_between_their_walls"]
+__all__ = ["names_in_drawn_lettering", "openings_not_through_walls", "rooms_named_together", "rooms_between_their_walls"]

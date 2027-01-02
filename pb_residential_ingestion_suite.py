@@ -1623,7 +1623,8 @@ def trace_outlined_vector_floor_plan(
         lettering = _lettering_boxes(all_tokens)
         bars = [p for p in bars if not _is_lettering(*p.bounds, lettering)]
 
-        if len(bars) < 4 and not walls_by_their_faces and len(room_anchors) >= 3 and walls_in_a_wall_pen(drw, mm_per_pt=mm_per_pt, no_walls_found=True):
+        from pb_overseas_rooms import rooms_named_together
+        if len(bars) < 4 and not walls_by_their_faces and (len(room_anchors) >= 3 or rooms_named_together(room_anchors, all_tokens) >= 3) and walls_in_a_wall_pen(drw, mm_per_pt=mm_per_pt, no_walls_found=True):
             return trace_outlined_vector_floor_plan(pdf_path, page_index, ocr_engine=ocr_engine, dpi_ocr=dpi_ocr, beside_other_views=beside_other_views,
                                                     read_at_mm_per_pt=read_at_mm_per_pt, walls_by_their_faces=True)
         if len(bars) < 4:
