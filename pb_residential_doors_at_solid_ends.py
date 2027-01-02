@@ -70,6 +70,18 @@ def _gap_shut_by(arc: Any, shut: Sequence[float], solid: Any, mm: float) -> dict
     return {"lo": median(q[1] for q in run), "hi": median(q[2] for q in run), "near": run[0][0] - STEP_MM / 2, "far": run[-1][0] + STEP_MM / 2}
 
 
+NEARLY_SQUARE_DEG = 5.0
+
+
+def _made_square(arc: Any, shut: Sequence[float]) -> tuple[float, float] | None:
+    """Where the leaf would shut along the sheet, when the curve has it a few degrees off."""
+    (cx, cy), r = arc.centre, arc.radius_pt
+    dx, dy = shut[0] - cx, shut[1] - cy
+    if math.degrees(math.atan2(min(abs(dx), abs(dy)), max(abs(dx), abs(dy)))) > NEARLY_SQUARE_DEG:
+        return None
+    return (cx + math.copysign(r, dx), cy) if abs(dx) > abs(dy) else (cx, cy + math.copysign(r, dy))
+
+
 def doors_at_solid_ends(drawings: Sequence[Mapping[str, Any]], arcs: Sequence[Any], *, mm_per_pt: float, taken: Sequence[Sequence[float]] = ()) -> list[dict[str, Any]]:
     """Doors for the swings whose leaf shuts a gap between two ends of a filled wall."""
     from pb_residential_wall_segments import _solid_shapes
@@ -84,7 +96,10 @@ def doors_at_solid_ends(drawings: Sequence[Mapping[str, Any]], arcs: Sequence[An
         solid = unary_union([shapes[int(i)].intersection(near) for i in tree.query(near)]).buffer(1.5 / mm_per_pt, join_style=2)
         if solid.is_empty:
             continue
-        ways = [(s, o, gap) for s, o in ((arc.start, arc.end), (arc.end, arc.start)) if (gap := _gap_shut_by(arc, s, solid, mm_per_pt))]
+        both = ((arc.start, arc.end), (arc.end, arc.start))
+        ways = [(s, o, gap) for s, o in both if (gap := _gap_shut_by(arc, s, solid, mm_per_pt))]
+        if not ways:                       # a curve drawn a degree or two out of true still shuts along its wall
+            ways = [(t, o, gap) for s, o in both if (t := _made_square(arc, s)) and (gap := _gap_shut_by(arc, t, solid, mm_per_pt))]
         if len(ways) != 1:
             continue
         shut, open_, gap = ways[0]

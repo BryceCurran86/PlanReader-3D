@@ -136,3 +136,11 @@ def test_a_curve_that_goes_right_round_is_a_plant_not_a_door():
         page = fitz.open().new_page(width=300, height=300)
         page.draw_polyline([at(d) for d in range(0, upto + 1, 10)])
         assert swings_accounted_for(left, [], page.get_drawings(), [], MM)[0]["reason"] == reason
+
+
+def test_a_curve_three_degrees_out_of_true_still_finds_its_thin_wall():
+    a = math.radians(3.0)
+    thin = [(-1500, 0, 0, 68), (820, 0, 2500, 68)]
+    arc = SwingArc(turned(0, 34, 0), 820 / MM, turned(820 * math.cos(a), 34 + 820 * math.sin(a), 0), turned(820 * math.sin(a), 34 - 820 * math.cos(a), 0), 90.0, 7)
+    (door,) = doors_at_solid_ends(sheet(thin), [arc], mm_per_pt=MM)
+    assert abs(door["gap_width_mm"] - 820) < 8 and door["axis"] == "horizontal"
